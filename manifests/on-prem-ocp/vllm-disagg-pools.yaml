@@ -1,0 +1,110 @@
+# manifests/on-prem-ocp/vllm-disagg-pools.yaml
+# Target: Bare-Metal / OpenShift OCP Liquid-Cooled Racks (RoCEv2 + CXL Memory Pooling)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-prefill-gpu
+  namespace: llm-serving
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vllm-worker
+      role: prefill
+  template:
+    metadata:
+      labels:
+        app: vllm-worker
+        role: prefill
+    spec:
+      nodeSelector:
+        accelerator: nvidia-h100 # or intel-gaudi3
+      containers:
+        - name: vllm-prefill
+          image: vllm/vllm-openai:latest
+          args: ["--config", "/etc/vllm/vllm-prefill.yaml"]
+          env:
+            - name: UCX_TLS
+              value: "rc,ud,sm,self" # Force RoCEv2 / InfiniBand RDMA
+            - name: UCX_NET_DEVICES
+              value: "mlx5_0:1"
+          resources:
+            limits:
+              https://nvidia.com: 4
+              rdma/roce_gids: 1 # On-prem RDMA device plugin resource
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"] # Required for RDMA memory pinning
+          volumeMounts:
+            - name: vllm-config
+              mountPath: /etc/vllm
+      volumes:
+        - name: vllm-config
+          configMap:
+            name: vllm-prefill-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-decode-xeon-cxl
+  namespace: llm-serving
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: vllm-worker
+      role: decode
+  template:
+    metadata:
+      labels:
+        app: vllm-worker
+        role: decode
+    spec:
+      nodeSelector:
+        https://intel.com: xeon-6 # Granite Rapids w/ AMX & MRDIMM
+        https://intel.com: "enabled"
+      containers:
+        - name: vllm-decode
+          image: vllm/vllm-openai-cpu:latest
+          # Interleave local MRDIMM (NUMA 0,1) + CXL Memory Drawer (NUMA 2,3) for Multi-TB KV Cache
+          command: ["numactl", "--interleave=0,1,2,3", "vllm", "serve", "--config", "/etc/vllm/vllm-decode.yaml"]
+          env:
+            - name: VLLM_CPU_KVCACHE_SPACE
+              value: "1024" # 1 TiB pooled across DDR5/MRDIMM + CXL
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: "0-63"
+            - name: UCX_TLS
+              value: "rc,ud,sm,self"
+          resources:
+            requests:
+              cpu: "64"
+              memory: "1200Gi"
+            limits:
+              rdma/roce_gids: 1
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK", "SYS_NICE"]
+          volumeMounts:
+            - name: vllm-config
+              mountPath: /etc/vllm
+      volumes:
+        - name: vllm-config
+          configMap:
+            name: vllm-decode-config
+---
+# On-Premises Ingress Exposure via MetalLB (BGP)
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: llm-onprem-proxy
+  namespace: llm-serving
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+      envoyService:
+        type: LoadBalancer
+        annotations:
+          metallb.universe.tf/address-pool: ai-serving-vip-pool

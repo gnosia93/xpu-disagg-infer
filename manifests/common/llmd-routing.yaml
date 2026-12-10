@@ -51,38 +51,71 @@ data:
   epp-pd-config.yaml: |
     apiVersion: inference.networking.x-k8s.io/v1alpha1
     kind: EndpointPickerConfig
+    featureGates:
+      - dataLayer # KVEvents 및 실시간 메트릭 수집 활성화
     plugins:
+      # 1. P/D 분리 라우팅용 요청 헤더 처리
       - type: prefill-header-handler
-      - type: prefix-cache-scorer
+
+      # 2. 정밀 토크나이징을 위한 vLLM Render 프로듀서 (토크나이저 불일치 해결)
+      - type: vllm-render-producer
         parameters:
-          hashBlockSize: 16
-          maxPrefixBlocksToMatch: 256
-          lruCapacityPerServer: 31250
+          # 백엔드 vLLM과 동일한 모델/토크나이저 경로 또는 엔드포인트 지정
+          modelName: "Qwen/Qwen2.5-72B-Instruct" # 실제 서빙 모델명으로 변경 필요
+
+      # 3. 정밀 Prefix Cache 스코어러 (KVEvents + 실제 토큰 ID 기반)
+      - type: precise-prefix-cache-scorer
+        parameters:
+          tokenProcessorConfig:
+            blockSize: 16 # vLLM의 --block-size와 일치
+            hashSeed: "42"
+          kvEventsConfig:
+            zmqEndpoint: "tcp://*:5557" # vLLM 파드들이 KV 이벤트를 발행(PUB)하는 포트
+            topicFilter: "kv@"
+          indexerConfig:
+            prefixStoreConfig:
+              blockSize: 16
+              lruCapacityPerServer: 31250 # 파드당 최대 추적 블록 수 (약 50만 토큰)
+
+      # 4. 부하 및 메모리 스코어러
       - type: queue-scorer
       - type: kv-cache-utilization-scorer
+
+      # 5. Prefill / Decode 역할별 파드 필터
       - type: prefill-filter
         parameters:
           labelSelector:
-            role: prefill # Routes compute-bound Prefill to GPU / Gaudi pool
+            matchLabels:
+              role: prefill # GPU / Gaudi 풀
       - type: decode-filter
         parameters:
           labelSelector:
-            role: decode  # Routes memory-bound Decode to Intel Xeon AMX/CXL pool
+            matchLabels:
+              role: decode  # Intel Xeon AMX/CXL 풀
+
+    # 6. P/D 프로파일 선택기 (헤더 유무에 따라 prefill/decode 프로파일 분기)
+    profileHandler:
+      type: pd-profile-handler
+      parameters:
+        primaryPort: 8000 # Decode 파드 기본 포트
+        deciderPluginName: prefix-cache-decider # 캐시 히트율에 따라 P/D 분리 여부 결정
+
     schedulingProfiles:
       - name: prefill
         plugins:
           - pluginRef: prefill-filter
-          - pluginRef: prefix-cache-scorer
+          - pluginRef: precise-prefix-cache-scorer
             weight: 3
           - pluginRef: queue-scorer
             weight: 1
       - name: decode
         plugins:
           - pluginRef: decode-filter
-          - pluginRef: prefix-cache-scorer
+          - pluginRef: precise-prefix-cache-scorer
             weight: 3
           - pluginRef: kv-cache-utilization-scorer
             weight: 2
+
 ---
 apiVersion: v1
 kind: Service

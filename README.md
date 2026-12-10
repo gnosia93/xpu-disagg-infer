@@ -2,7 +2,6 @@
 
 A reference architecture and reproducible benchmark suite for **Heterogeneous Prefill/Decode Disaggregation** on Kubernetes. This project demonstrates how to decouple compute-bound **Prefill** workloads (on GPUs/Accelerators) from memory-bandwidth-bound **Decode & Long-Context KV Cache** workloads (on Intel® Xeon® processors with AMX and high-capacity DDR5/MRDIMM/CXL memory) to optimize **Inference Economics (TCO, Cost per Million Tokens, and Tokens/sec/Watt)**.
 
----
 
 ## 🎯 Architecture Overview
 
@@ -15,7 +14,6 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 
 ![](https://github.com/gnosia93/xpu-disagg-infer/blob/main/images/xpu-disagg-infer-arch.jpg)
 
----
 
 ## 🚀 Key Capabilities
 
@@ -24,7 +22,7 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 * **Agentic AI & Tool-Use Optimization:** Leverages Xeon CPU cores and hardware-isolated sandboxes (Intel® TDX) for orchestration, MCP tool execution, and vector retrieval alongside LLM token generation.
 * **Reproducible TCO & Sustainability Benchmarking:** Built-in telemetry for tracking **TTFT**, **TPOT**, **Tokens/sec/Watt**, and **Cost per Million Tokens**.
 
----
+
 
 ## 🛠️ Deployment Targets
 
@@ -43,7 +41,6 @@ This repository supports two reference deployment topologies:
 * **Interconnect:** 200G/400G RoCEv2 / InfiniBand
 * **Facility Metrics:** Designed for high-density 40–60kW+ racks targeting **PUE 1.15–1.20**
 
----
 
 ## 📊 Benchmark & TCO Evaluation Matrix
 
@@ -57,7 +54,6 @@ Use `/benchmarks/run_eval.py` to reproduce workload profiles across homogeneous 
 | **Tokens / sec / Watt** | Rack-level Power Capped | *TBD* | *TBD* | **+XX%** |
 | **Cost / 1M Tokens (\$)** | 3-Year TCO (CapEx + OpEx) | *TBD* | *TBD* | **-XX% TCO Reduction** |
 
----
 
 ## 📂 Repository Structure
 
@@ -76,7 +72,6 @@ Use `/benchmarks/run_eval.py` to reproduce workload profiles across homogeneous 
     └── datacenter-tco.md   # Rack power, DLC cooling, and PUE sizing assumptions
 ```
 
----
 
 ## 🚦 Quick Start (Prerequisites)
 

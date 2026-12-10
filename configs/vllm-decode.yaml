@@ -1,0 +1,27 @@
+# configs/vllm-decode.yaml
+# Memory-bound Decode & KV Offload Worker (Intel Xeon 6 / 4th Gen+ w/ AMX)
+model: "meta-llama/Llama-3.3-70B-Instruct"
+device: "cpu"
+dtype: "bfloat16" # Enables Intel AMX (amx_bf16 / amx_int8) matrix acceleration
+max-model-len: 65536
+
+# 1. Disaggregated Decode Consumer + Multi-Tier KV Offload (LMCache -> CXL / Local NVMe)
+kv-transfer-config:
+  kv_connector: "MultiConnector"
+  kv_role: "kv_consumer"
+  kv_connector_extra_config:
+    connectors:
+      - kv_connector: "NixlConnector"
+        kv_role: "kv_consumer"
+        kv_buffer_device: "cpu"
+      - kv_connector: "LMCacheConnectorV1"
+        kv_role: "kv_both"
+        lmcache_config_file: "/etc/vllm/lmcache-tiering.yaml"
+
+# 2. ZMQ Publisher for llm-d KV-Cache Aware Routing
+kv-events-config:
+  enable_kv_cache_events: true
+  publisher: "zmq"
+  endpoint: "tcp://*:5557"        # Publishes cached prefix blocks in DDR5/MRDIMM/CXL to llm-d EPP
+  replay_endpoint: "tcp://*:5558"
+  buffer_steps: 10000

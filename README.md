@@ -57,24 +57,6 @@ Use `/benchmarks/run_eval.py` to reproduce workload profiles across homogeneous 
 | **Cost / 1M Tokens (\$)** | 3-Year TCO (CapEx + OpEx) | *TBD* | *TBD* | **-XX% TCO Reduction** |
 
 
-## 📂 Repository Structure
-
-```text
-├── manifests/
-│   ├── aws-eks/            # EKS node groups, EFA device plugin, llm-d Helm values
-│   └── on-prem-ocp/        # Bare-metal RDMA, NUMA/CXL memory interleaving configs
-├── configs/
-│   ├── vllm-prefill.yaml   # vLLM NixlConnector producer configuration
-│   └── vllm-decode.yaml    # vLLM AMX + LMCache consumer configuration
-├── benchmarks/
-│   ├── workloads/          # Synthetic RAG, Long-Context, and MCP Agent traces
-│   └── tco_calculator.py   # CapEx, OpEx (PUE/kW), and \$/1M token modeling script
-└── docs/
-    ├── architecture.md     # Deep-dive on tensor layout & KV transfer mechanics
-    └── datacenter-tco.md   # Rack power, DLC cooling, and PUE sizing assumptions
-```
-
-
 
 ## Workload-Driven Hardware Mapping: When to Use GPU vs. Intel® Xeon® for Decode
 
@@ -97,27 +79,5 @@ However, over-provisioning HBM-heavy accelerators for every workload leads to se
 
 
 
-
-
-
-
-
-
-## 🚦 Quick Start (Prerequisites)
-
-1. **Hardware / Instance Requirements:**
-   * Prefill Node: NVIDIA GPU (Ampere/Hopper+) or Intel® Gaudi® 3
-   * Decode Node: **4th Gen Intel® Xeon® Scalable (Sapphire Rapids)** or **Intel® Xeon® 6 (Granite Rapids)** with `AMX` (`amx_bf16`, `amx_int8`) enabled in BIOS/kernel.
-2. **Verify Intel® AMX Support on Decode Node:**
-   ```bash
-   lscpu | grep -o "amx_[a-z0-9]*"
-   # Expected output: amx_tile amx_int8 amx_bf16
-   ```
-3. **Deploy `llm-d` and Heterogeneous `vLLM` Pools:**
-   ```bash
-   helm upgrade --install llmd-infer ./manifests/aws-eks/llmd-chart \
-     -f ./configs/vllm-prefill.yaml \
-     -f ./configs/vllm-decode.yaml
-   ```
 
 

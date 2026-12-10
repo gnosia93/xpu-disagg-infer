@@ -1,6 +1,6 @@
 # xpu-disagg-infer
 
-W.I.P 
+W.I.P — ⚠️ GPU-prefill → CPU-decode is **experimental (beta)** in upstream vLLM; see [Project Status](#project-status-gpu--cpu-decode-is-experimental-beta).
 
 A reference architecture and reproducible benchmark suite for **Heterogeneous Prefill/Decode Disaggregation** on Kubernetes. This project demonstrates how to decouple compute-bound **Prefill** workloads (on GPUs/Accelerators) from memory-bandwidth-bound **Decode & Long-Context KV Cache** workloads (on Intel® Xeon® processors with AMX and high-capacity DDR5/MRDIMM/CXL memory) to optimize **Inference Economics (TCO, Cost per Million Tokens, and Tokens/sec/Watt)**.
 
@@ -48,7 +48,36 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 >
 > **Reference model:** `Qwen/Qwen3-30B-A3B-Instruct-2507` (sparse MoE, ~3B active parameters per token). It matches the *SLM / sparse MoE → Xeon Decode* row of the decision matrix below and is listed as supported on Xeon 6 by vLLM. Change `model` in `configs/` and `manifests/common/values-pd.yaml` together.
 >
-> **Experimental:** GPU-prefill → CPU-decode KV transfer over NIXL is an experimental vLLM path (`enforce_handshake_compat: false`); validate it on your hardware before benchmarking.
+> **Experimental (Beta):** GPU-prefill → CPU-decode KV transfer over NIXL is an experimental vLLM path. See [Project Status](#project-status-gpu--cpu-decode-is-experimental-beta) below.
+
+## Project Status: GPU → CPU Decode is Experimental (Beta)
+
+The core idea of this repo is **heterogeneous P/D disaggregation**: prefill on GPUs and decode on Intel® Xeon® CPUs. As of **vLLM `v0.35.0` (2026-12)**, this GPU → CPU KV-transfer path is **experimental**. It is not a validated, production-supported configuration. The manifests here are a **reference design to evaluate**, not a production-ready deployment.
+
+**Evidence from the vLLM source (`v0.35.0`):**
+* When a CPU decode worker handshakes with a GPU prefill worker, vLLM logs `[Experimental] CPU_ATTN backend is used, hint heterogeneous attn post process`. It then converts the GPU KV layout for the CPU attention backend (`kv_connector/v1/nixl/validation.py`).
+* The NIXL handshake hash includes the attention backend (`FLASH_ATTN` ≠ `CPU_ATTN`). Both sides must set `enforce_handshake_compat: false` to connect, which **disables that safety check**.
+* vLLM's NIXL compatibility matrix (`docs/features/nixl_connector_compatibility.md`) lists model features, not a GPU → CPU platform pairing. NIXL connector *unit* tests run on CPU CI agents with mocked transfers, but there is **no upstream end-to-end GPU-prefill → CPU-decode integration test** (`tests/v1/kv_connector/nixl_integration`).
+
+**Known limitations:**
+
+| Area | Limitation | How this repo handles it |
+| :--- | :--- | :--- |
+| Model architecture | The heterogeneous attention post-process is **rejected for HMA (hybrid attention / hybrid KV-cache) models** | Uses `Qwen3-30B-A3B` (standard attention MoE) |
+| Block size | CPU attention requires a **multiple of 32** (default 128). NIXL allows different P/D block sizes only when D is a multiple of P, and not for hybrid models | `block-size: 128` on both pools |
+| NIXL on CPU | The stock `vllm/vllm-openai-cpu` image **does not include NIXL** | Custom image [`docker/Dockerfile.cpu-nixl`](docker/Dockerfile.cpu-nixl) |
+| Versions | NIXL handshake checks the **vLLM version**; mixed versions fail | Both pools pinned to `v0.35.0`, NIXL `v1.5.2` |
+| KV offload on CPU | `OffloadingConnector` supports CUDA/ROCm/XPU only; LMCache in-process mode was removed (LMCache ≥ 0.5.7) | Xeon KV cache lives directly in DRAM/MRDIMM + CXL (`VLLM_CPU_KVCACHE_SPACE`, `numactl`) |
+| Transport on CPU | KV is registered straight from host DRAM (no staging buffer); NIXL reserves one core per NUMA node | NUMA-aware binding; LIBFABRIC on EFA ([guide](docs/nixl-libfabric-efa-guide.md)) |
+| Routing signal | vLLM reports blocks of the CPU KV cache with medium `GPU` | The llm-d EPP scores both pools as tier `gpu` (default weights) |
+| Testing | **Not run on live hardware by this project yet** | Configs were checked against upstream sources only |
+
+**Before relying on it:**
+1. Run an end-to-end functional test: a long prompt with remote prefill, compared against a single-node baseline (same output for greedy decoding).
+2. Check the decode logs for the `[Experimental] CPU_ATTN` line and for successful NIXL transfers, not just a successful handshake.
+3. Re-check this table when upgrading vLLM or NIXL. The experimental status, and the need for `enforce_handshake_compat: false`, may change upstream.
+
+Fallback if GPU → CPU decode is not viable on your stack: keep the same llm-d routing and run decode on GPUs (homogeneous P/D). Use the Xeon pool for the workloads in the decision matrix that do not need cross-device KV transfer (SLM/MoE serving end-to-end on CPU, agentic/tool execution).
 
 ## 🛠️ Deployment Targets
 

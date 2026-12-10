@@ -41,11 +41,12 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 │   │                            #   *-gpu-decode.yaml: GPU-decode variant
 │   └── on-prem-ocp/             # Bare-metal/OCP worker pools (RoCEv2, Xeon 6 MRDIMM + CXL) + MetalLB EnvoyProxy
 │                                #   *-gpu-decode.yaml: GPU-decode variant
+├── terraform/eks/               # EKS cluster: VPC, GPU (p5) + Xeon (r8i) EFA node groups, NVIDIA/EFA device plugins, LB controller
 ├── benchmarks/tco_calculator.py # Inference economics / TCO model
 └── docs/                        # Deployment, llm-d, Envoy Gateway guides & glossary
 ```
 
-**Quick start:** follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [NIXL over AWS EFA (LIBFABRIC)](docs/nixl-libfabric-efa-guide.md), [GPU decode variant](docs/gpu-decode-guide.md), [Glossary](docs/glossary.md).
+**Quick start:** on AWS, create the cluster with [terraform/eks](terraform/eks/README.md), then follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [NIXL over AWS EFA (LIBFABRIC)](docs/nixl-libfabric-efa-guide.md), [GPU decode variant](docs/gpu-decode-guide.md), [Glossary](docs/glossary.md).
 
 > **Reference stack (verified 2026-12):** llm-d Router `v1.1.0`, vLLM `v0.35.0`, Envoy Gateway `v1.10.1` + Envoy AI Gateway `v1.3.0`, GAIE `InferencePool` `v1.6.2`.
 >

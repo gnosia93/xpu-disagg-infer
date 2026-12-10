@@ -38,6 +38,8 @@ Plugin build dependencies: **libfabric ≥ 1.21.0** (the AWS EFA installer provi
 
 ## 3. EKS Prerequisites
 
+> [`terraform/eks`](../terraform/eks/README.md) implements §3.1–3.4: EFA node groups in a single subnet, all-traffic self rules on the shared node security group, the EFA device plugin, and hugepages on the Xeon nodes. The AL2023 NVIDIA AMI reserves hugepages on the GPU nodes itself.
+
 ### 3.1 EFA-capable instance types
 
 | Role | Instance | EFA | Notes |
@@ -158,7 +160,7 @@ Because KV is registered directly from host DRAM on the decode side, run decode 
 | vLLM: backend `LIBFABRIC` not found / plugin missing | Decode Pod is running the stock CPU image instead of `vllm-openai-cpu-nixl`; image built with a different `libfabric_path` |
 | NIXL handshake OK, transfers hang or time out | Security group lacks the self-referencing all-traffic rules (3.3); node groups in different AZs or placement groups |
 | Handshake rejected (compatibility hash mismatch) | Prefill and Decode on different vLLM versions, or `enforce_handshake_compat: false` missing on one side, or different `backends` values on the two sides |
-| Memory registration fails (`ENOMEM` / `fi_mr_reg`) | Missing `IPC_LOCK` or low memlock limit; if the node has no huge pages configured, try `FI_EFA_USE_HUGE_PAGE=0` |
+| Memory registration fails (`ENOMEM` / `fi_mr_reg`) | Missing `IPC_LOCK` or low memlock limit. EFA requires **hugepages**: check `kubectl get nodes -o custom-columns=NAME:.metadata.name,HP:.status.allocatable.hugepages-2Mi` and that the Pod requests `hugepages-2Mi` (the AWS manifests request `5120Mi`). As a last resort, `FI_EFA_USE_HUGE_PAGE=0` |
 | GPU-side registration fails on prefill | GPUDirect RDMA not available on the node (driver/AMI); check `FI_EFA_USE_DEVICE_RDMA=1` |
 
 ### Fall back to UCX

@@ -30,6 +30,10 @@ spec:
     spec:
       nodeSelector:
         node.kubernetes.io/instance-type: p5.48xlarge # 8x H100 80GB, 32 EFA interfaces, 2 TiB host RAM
+      tolerations:
+        - key: nvidia.com/gpu # Taint on the GPU node group (terraform/eks)
+          operator: Exists
+          effect: NoSchedule
       containers:
         - name: vllm-prefill
           image: vllm/vllm-openai:v0.35.0
@@ -72,6 +76,7 @@ spec:
               memory: "200Gi"
               nvidia.com/gpu: 1
               vpc.amazonaws.com/efa: 4
+              hugepages-2Mi: 5120Mi # EFA (libfabric) requires hugepages; request = limit
           readinessProbe:
             httpGet:
               path: /health
@@ -119,6 +124,10 @@ spec:
     spec:
       nodeSelector:
         node.kubernetes.io/instance-type: p5.48xlarge
+      tolerations:
+        - key: nvidia.com/gpu # Taint on the GPU node group (terraform/eks)
+          operator: Exists
+          effect: NoSchedule
       containers:
         - name: disagg-sidecar
           image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
@@ -174,6 +183,7 @@ spec:
               memory: "200Gi"
               nvidia.com/gpu: 1
               vpc.amazonaws.com/efa: 4
+              hugepages-2Mi: 5120Mi # EFA (libfabric) requires hugepages; request = limit
           readinessProbe:
             httpGet:
               path: /health

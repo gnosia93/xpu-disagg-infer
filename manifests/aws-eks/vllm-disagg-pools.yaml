@@ -32,6 +32,10 @@ spec:
     spec:
       nodeSelector:
         node.kubernetes.io/instance-type: p5.48xlarge # 8x H100 80GB, 32 EFA interfaces
+      tolerations:
+        - key: nvidia.com/gpu # Taint on the GPU node group (terraform/eks)
+          operator: Exists
+          effect: NoSchedule
       containers:
         - name: vllm-prefill
           image: vllm/vllm-openai:v0.35.0 # Must equal the decode image's vLLM version (NIXL handshake)
@@ -73,6 +77,7 @@ spec:
             limits:
               nvidia.com/gpu: 1
               vpc.amazonaws.com/efa: 4 # 32 EFA interfaces / 8 GPUs per p5.48xlarge
+              hugepages-2Mi: 5120Mi # EFA (libfabric) requires hugepages; request = limit
           readinessProbe:
             httpGet:
               path: /health
@@ -122,6 +127,10 @@ spec:
         # Intel Xeon 6 (Granite Rapids) w/ AMX. EFA is only available on r8i/r8id 48xlarge, 96xlarge
         # and metal sizes (24xlarge has no EFA). r8i.48xlarge: 192 vCPU, 1,536 GiB.
         node.kubernetes.io/instance-type: r8i.48xlarge
+      tolerations:
+        - key: xpu-disagg.io/xeon-decode # Taint on the Xeon node group (terraform/eks)
+          operator: Exists
+          effect: NoSchedule
       containers:
         # llm-d disagg sidecar: receives the request from Envoy, reads the x-llm-d-prefiller-host-port
         # header set by the EPP, runs Prefill on the selected GPU Pod, then forwards to local vLLM Decode.
@@ -183,6 +192,7 @@ spec:
               cpu: "176"          # requests == limits -> Guaranteed QoS (exclusive cores w/ static CPU Manager)
               memory: "1200Gi"
               vpc.amazonaws.com/efa: 1
+              hugepages-2Mi: 5120Mi # EFA (libfabric) requires hugepages; request = limit
           readinessProbe:
             httpGet:
               path: /health

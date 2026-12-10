@@ -1,0 +1,18 @@
+# Copy to terraform.tfvars and adjust.
+region       = "us-west-2"
+cluster_name = "xpu-disagg-infer"
+
+# Restrict API access to your network
+endpoint_public_access_cidrs = ["203.0.113.0/24"]
+
+# One AZ for all EFA node groups (must offer both p5.48xlarge and r8i.48xlarge)
+# efa_availability_zone = "us-west-2b"
+
+# GPU capacity (p5 typically needs an ODCR or a Capacity Block)
+gpu_node_count = 1
+# gpu_capacity_reservation_id = "cr-0123456789abcdef0"
+# gpu_capacity_type           = "CAPACITY_BLOCK"
+
+# Xeon decode nodes: true for the default CPU-decode variant, false for the GPU-decode variant
+enable_xeon_decode_nodes = true
+xeon_node_count          = 4

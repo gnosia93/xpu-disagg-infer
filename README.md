@@ -30,6 +30,7 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 
 ```text
 ├── configs/                     # vLLM Prefill/Decode configs (mounted as ConfigMaps)
+│   └── gpu-decode/              # GPU-decode variant configs (NIXL + host-DRAM OffloadingConnector)
 ├── docker/Dockerfile.cpu-nixl   # vLLM CPU image + NIXL (UCX + LIBFABRIC/EFA), required for Xeon decode KV transfer
 ├── manifests/
 │   ├── common/
@@ -37,12 +38,14 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 │   │   ├── llmd-routing.yaml    # Generated `helm template` output of values-pd.yaml (raw-manifest alternative)
 │   │   └── gateway.yaml         # GatewayClass + Gateway + HTTPRoute
 │   ├── aws-eks/                 # EKS worker pools (EFA, p5 GPU + r8i.48xlarge Xeon 6) + NLB EnvoyProxy
+│   │                            #   *-gpu-decode.yaml: GPU-decode variant
 │   └── on-prem-ocp/             # Bare-metal/OCP worker pools (RoCEv2, Xeon 6 MRDIMM + CXL) + MetalLB EnvoyProxy
+│                                #   *-gpu-decode.yaml: GPU-decode variant
 ├── benchmarks/tco_calculator.py # Inference economics / TCO model
 └── docs/                        # Deployment, llm-d, Envoy Gateway guides & glossary
 ```
 
-**Quick start:** follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [NIXL over AWS EFA (LIBFABRIC)](docs/nixl-libfabric-efa-guide.md), [Glossary](docs/glossary.md).
+**Quick start:** follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [NIXL over AWS EFA (LIBFABRIC)](docs/nixl-libfabric-efa-guide.md), [GPU decode variant](docs/gpu-decode-guide.md), [Glossary](docs/glossary.md).
 
 > **Reference stack (verified 2026-12):** llm-d Router `v1.1.0`, vLLM `v0.35.0`, Envoy Gateway `v1.10.1` + Envoy AI Gateway `v1.3.0`, GAIE `InferencePool` `v1.6.2`.
 >
@@ -77,9 +80,18 @@ The core idea of this repo is **heterogeneous P/D disaggregation**: prefill on G
 2. Check the decode logs for the `[Experimental] CPU_ATTN` line and for successful NIXL transfers, not just a successful handshake.
 3. Re-check this table when upgrading vLLM or NIXL. The experimental status, and the need for `enforce_handshake_compat: false`, may change upstream.
 
-Fallback if GPU → CPU decode is not viable on your stack: keep the same llm-d routing and run decode on GPUs (homogeneous P/D). Use the Xeon pool for the workloads in the decision matrix that do not need cross-device KV transfer (SLM/MoE serving end-to-end on CPU, agentic/tool execution).
+Fallback if GPU → CPU decode is not viable on your stack: use the **[GPU decode variant](docs/gpu-decode-guide.md)**. It keeps the same llm-d routing and runs decode on GPUs (homogeneous P/D), using a fully upstream-supported path, with the GPU servers' Xeon host DRAM as a KV offload tier. Use the Xeon pool for the workloads in the decision matrix that do not need cross-device KV transfer (SLM/MoE serving end-to-end on CPU, agentic/tool execution).
 
 ## 🛠️ Deployment Targets
+
+### Decode Pool Options
+
+| Variant | Decode on | KV capacity tier | Status | Configs / Manifests | Guide |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Heterogeneous (default)** | Intel® Xeon® 6 CPU (AMX) | Xeon DRAM/MRDIMM + CXL as the primary KV cache | ⚠️ Experimental (beta) | `configs/`, `manifests/<env>/vllm-disagg-pools.yaml` + `docker/Dockerfile.cpu-nixl` | [deployment-guide.md](docs/deployment-guide.md) |
+| **Homogeneous GPU decode** | GPU (H100) | Xeon host DRAM as an offload tier behind HBM (`OffloadingConnector`) | ✅ Upstream-supported path | `configs/gpu-decode/`, `manifests/<env>/vllm-disagg-pools-gpu-decode.yaml` | [gpu-decode-guide.md](docs/gpu-decode-guide.md) |
+
+Both variants share the same llm-d EPP config (`manifests/common/values-pd.yaml`) and Gateway. Pick one per `InferencePool`.
 
 This repository supports two reference deployment topologies:
 
@@ -127,7 +139,7 @@ However, over-provisioning HBM-heavy accelerators for every workload leads to se
 
 | Workload Profile | Optimal Decode / KV Tier | Architectural Rationale & TCO Impact |
 | :--- | :--- | :--- |
-| **Frontier Dense Models (`70B–400B+`) with Strict Low-Latency SLAs** | **GPU / Intel® Gaudi® 3** (Decode) + **Xeon CXL/DDR5** (Cold KV Offload) | Large dense models require multi-TB/s HBM bandwidth during Decode to maintain fast TPOT (`< 20–30 ms/token`). GPUs handle active Decode, while **Xeon + CXL memory pooling** acts as a multi-TB Tier-1/Tier-2 KV cache store via `LMCache`, preventing GPU over-provisioning solely for HBM capacity. |
+| **Frontier Dense Models (`70B–400B+`) with Strict Low-Latency SLAs** — *[GPU decode variant](docs/gpu-decode-guide.md)* | **GPU / Intel® Gaudi® 3** (Decode) + **Xeon CXL/DDR5** (Cold KV Offload) | Large dense models require multi-TB/s HBM bandwidth during Decode to maintain fast TPOT (`< 20–30 ms/token`). GPUs handle active Decode, while **Xeon + CXL memory pooling** acts as a multi-TB Tier-1/Tier-2 KV cache store via vLLM's `OffloadingConnector` (or LMCache), preventing GPU over-provisioning solely for HBM capacity. |
 | **Long-Context RAG & Multi-Turn Sessions (`128K–1M+` Tokens)** | **GPU / Gaudi® 3** (Prefill) + **Intel® Xeon® (MRDIMM + CXL)** (Shared KV Pool) | In long-context workflows, KV cache footprint grows linearly with sequence length and quickly exhausts HBM. Offloading warm/cold prefix blocks to CXL-attached memory enables `llm-d` to achieve high cache hit rates across thousands of concurrent sessions at a fraction of HBM cost. |
 | **Small Language Models (`SLMs: 7B–32B`) & Sparse MoE Models** | **Intel® Xeon® 6 (AMX + MRDIMM)** (Full Decode Execution) | SLMs and Mixture-of-Experts (MoE) models activate a much smaller parameter footprint per token, fitting comfortably within **MRDIMM (`8,800 MT/s`, ~850 GB/s per socket)** bandwidth limits. Running Decode directly on Xeon AMX eliminates GPU dependency and maximizes **Tokens/sec/Watt** and **Cost per 1M Tokens**. |
 | **Agentic AI Orchestration, Tool Use (MCP) & Sandboxes** | **Intel® Xeon® (AMX + Intel® TDX)** | Agentic pipelines spend significant cycles on non-GEMM tasks—JSON parsing, sandboxed code execution, vector DB retrieval, and routing calls. Consolidating lightweight agentic inference alongside tool execution on Xeon eliminates PCIe/network round-trips and provides hardware-level isolation via **Intel® TDX**. |

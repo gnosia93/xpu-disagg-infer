@@ -1,5 +1,7 @@
 # configs
 
+> GPU-decode variant (GPU prefill → GPU decode, host-DRAM offload tier): use [`gpu-decode/`](gpu-decode/) instead. See [docs/gpu-decode-guide.md](../docs/gpu-decode-guide.md).
+
 | File | Mounted at | Used by |
 | :--- | :--- | :--- |
 | `vllm-prefill.yaml` | `/etc/vllm/vllm-prefill.yaml` | GPU Prefill Pods (`vllm-prefill-config`), image `vllm/vllm-openai:v0.35.0` |

@@ -2,6 +2,8 @@
 
 Step-by-step installation instructions for setting up the **Envoy Gateway** data/control plane, the **`llm-d` Endpoint Picker (EPP)** routing layer, and the heterogeneous **`vLLM`** Prefill/Decode worker pools on Kubernetes (Amazon EKS or Bare-Metal OpenShift/K8s).
 
+> **Deploying decode on GPUs instead of Xeon?** Follow this guide with the changes in [gpu-decode-guide.md](gpu-decode-guide.md) §4: use `configs/gpu-decode/`, apply `*-gpu-decode.yaml`, and skip the CPU image build.
+
 ---
 
 ## Prerequisites

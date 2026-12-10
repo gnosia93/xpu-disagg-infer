@@ -1,0 +1,43 @@
+# configs/gpu-decode/vllm-decode.yaml
+# GPU Decode for the HOMOGENEOUS variant (GPU prefill -> GPU decode) — vllm/vllm-openai:v0.35.0
+# Use with configs/gpu-decode/vllm-prefill.yaml and manifests/<env>/vllm-disagg-pools-gpu-decode.yaml.
+# Guide: docs/gpu-decode-guide.md
+#
+# Connector layout = upstream-tested combination (vLLM tests/v1/kv_connector/nixl_integration/
+# run_multi_connector_accuracy_test.sh): BOTH sides run MultiConnector(NixlConnector + OffloadingConnector).
+#   - NixlConnector       : P -> D KV transfer (RDMA)
+#   - OffloadingConnector : extends the prefix cache into pinned host DRAM of the GPU server
+#                           (the Xeon host memory tier). CUDA/ROCm/XPU only — fine here.
+model: "Qwen/Qwen3-30B-A3B-Instruct-2507"   # Same model on P and D (and in values-pd.yaml)
+dtype: "bfloat16"
+tensor-parallel-size: 1        # For larger dense models (e.g. 70B) raise TP on BOTH P and D
+gpu-memory-utilization: 0.92
+max-model-len: 65536
+enable-prefix-caching: true
+block-size: 16                 # GPU default; must be equal on P and D
+
+kv-transfer-config:
+  kv_connector: "MultiConnector"
+  kv_role: "kv_both"
+  kv_connector_extra_config:
+    connectors:
+      - kv_connector: "NixlConnector"
+        kv_role: "kv_both"
+        kv_buffer_device: "cuda"
+        kv_connector_extra_config:
+          backends: ["UCX"]    # On-prem default; the AWS manifest overrides with LIBFABRIC (EFA)
+          # enforce_handshake_compat stays at its default (true): same GPU attention backend on P and D
+      - kv_connector: "OffloadingConnector"
+        kv_role: "kv_both"
+        kv_connector_extra_config:
+          cpu_bytes_to_use: 171798691840   # 160 GiB pinned host DRAM per Pod (8 Pods x ~200Gi fit a 2 TiB p5.48xlarge)
+          self_describing_kv_events: true  # Emit indexable BlockStored/Removed for CPU-tier blocks (EPP tier "cpu")
+
+# KVEvents (decode Pods: GPU HBM blocks -> tier "gpu", offloaded host-DRAM blocks -> tier "cpu")
+kv-events-config:
+  enable_kv_cache_events: true
+  publisher: "zmq"
+  endpoint: "tcp://*:5557"
+  replay_endpoint: "tcp://*:5558"
+  buffer_steps: 10000
+  topic: "kv@Qwen/Qwen3-30B-A3B-Instruct-2507"

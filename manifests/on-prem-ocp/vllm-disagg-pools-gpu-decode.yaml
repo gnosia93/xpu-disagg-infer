@@ -1,0 +1,216 @@
+# manifests/on-prem-ocp/vllm-disagg-pools-gpu-decode.yaml
+# Variant: HOMOGENEOUS P/D on bare-metal / OpenShift — GPU Prefill + GPU Decode over RoCEv2/IB (NIXL UCX),
+# with each GPU server's Xeon host DRAM used as an offload tier (OffloadingConnector).
+# Use INSTEAD OF vllm-disagg-pools.yaml (same Prefill Deployment name). Guide: docs/gpu-decode-guide.md
+#
+# Prerequisites: ConfigMaps created from configs/gpu-decode/ (NOT configs/); NVIDIA GPU Operator;
+# RDMA shared device plugin (rdma/roce_gids). No custom image (stock vllm/vllm-openai ships NIXL + UCX).
+# NIXL backend = UCX from configs/gpu-decode/ (no --kv-transfer-config override needed).
+#
+# Port layout (InferencePool targetPort = 8000 on every Pod):
+#   Prefill Pod : vLLM :8000
+#   Decode  Pod : llm-d disagg sidecar :8000  ->  vLLM :8200 (localhost)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-prefill-gpu
+  namespace: llm-serving
+spec:
+  replicas: 4 # 1 GPU per replica (TP=1)
+  selector:
+    matchLabels:
+      app: vllm-worker
+      llm-d.ai/role: prefill
+  template:
+    metadata:
+      labels:
+        app: vllm-worker
+        llm-d.ai/role: prefill
+    spec:
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3 # Label set by GPU Feature Discovery
+      containers:
+        - name: vllm-prefill
+          image: vllm/vllm-openai:v0.35.0
+          args:
+            - "--config"
+            - "/etc/vllm/vllm-prefill.yaml"
+            - "--port"
+            - "8000"
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: zmq-kv-pub
+              containerPort: 5557
+            - name: zmq-kv-replay
+              containerPort: 5558
+            - name: nixl-side
+              containerPort: 5600
+          env:
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+                  optional: true
+            - name: UCX_TLS
+              value: "rc,ud,sm,self,cuda_copy,cuda_ipc" # RoCEv2/IB RDMA + GPU memory (+ intra-node CUDA IPC)
+            - name: UCX_NET_DEVICES
+              value: "mlx5_0:1"
+          resources:
+            requests:
+              memory: "200Gi" # 160 GiB pinned offload tier + runtime
+            limits:
+              memory: "200Gi"
+              nvidia.com/gpu: 1
+              rdma/roce_gids: 1
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 120
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"] # RDMA registration + pinned host memory
+          volumeMounts:
+            - name: vllm-config
+              mountPath: /etc/vllm
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: vllm-config
+          configMap:
+            name: vllm-prefill-config
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-decode-gpu
+  namespace: llm-serving
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: vllm-worker
+      llm-d.ai/role: decode
+  template:
+    metadata:
+      labels:
+        app: vllm-worker
+        llm-d.ai/role: decode
+    spec:
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3
+      containers:
+        - name: disagg-sidecar
+          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0
+          args:
+            - "--port=8000"
+            - "--model-server-port=8200"
+            - "--kv-connector=nixlv2" # MultiConnector containing NixlConnector
+            - "--secure-serving=false"
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "1"
+              memory: "1Gi"
+        - name: vllm-decode
+          image: vllm/vllm-openai:v0.35.0
+          args:
+            - "--config"
+            - "/etc/vllm/vllm-decode.yaml"
+            - "--port"
+            - "8200"
+          ports:
+            - name: vllm
+              containerPort: 8200
+            - name: zmq-kv-pub
+              containerPort: 5557
+            - name: zmq-kv-replay
+              containerPort: 5558
+            - name: nixl-side
+              containerPort: 5600
+          env:
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+                  optional: true
+            - name: UCX_TLS
+              value: "rc,ud,sm,self,cuda_copy,cuda_ipc" # RoCEv2/IB RDMA + GPU memory (+ intra-node CUDA IPC)
+            - name: UCX_NET_DEVICES
+              value: "mlx5_0:1"
+          resources:
+            requests:
+              memory: "200Gi"
+            limits:
+              memory: "200Gi"
+              nvidia.com/gpu: 1
+              rdma/roce_gids: 1
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8200
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8200
+            periodSeconds: 10
+            failureThreshold: 120
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"]
+          volumeMounts:
+            - name: vllm-config
+              mountPath: /etc/vllm
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: vllm-config
+          configMap:
+            name: vllm-decode-config
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
+---
+# MetalLB exposure (identical to vllm-disagg-pools.yaml; referenced by manifests/common/gateway.yaml)
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: llm-gateway-proxy
+  namespace: llm-serving
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+      envoyService:
+        type: LoadBalancer
+        annotations:
+          metallb.universe.tf/address-pool: ai-serving-vip-pool
+  shutdown:
+    drainTimeout: 300s

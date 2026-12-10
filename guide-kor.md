@@ -108,6 +108,8 @@ GPU를 **Prefill 전용 풀**과 **Decode 전용 풀**로 나누고, prefill이 
 
 ### 3.2 Envoy Gateway + Envoy AI Gateway: 데이터 플레인
 
+![](https://github.com/gnosia93/xpu-disagg-infer/blob/main/images/gateway%20api-envoy-gw-arch.jpg)
+
 - **Envoy Proxy**는 실제 트래픽을 처리하는 고성능 L7 프록시입니다. TLS, HTTP/2, 긴 SSE 스트리밍을 처리합니다.
 - **Envoy Gateway**는 Gateway API 리소스를 읽어 Envoy 설정으로 바꿔 주는 컨트롤 플레인입니다(xDS로 설정 전달).
 - **Envoy AI Gateway**는 Envoy Gateway의 확장 서버입니다. Envoy Gateway 혼자서는 `InferencePool` 백엔드를 처리하지 못하고 **확장 서버를 통해서만** 처리합니다. 그 확장 서버가 AI Gateway입니다. 그래서 이 저장소는 Envoy Gateway를 AI Gateway 설정과 InferencePool addon 값으로 설치합니다.

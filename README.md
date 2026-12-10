@@ -1,1 +1,1 @@
-# heterogeneous-disaggregated-infer
+# xpu-disagg-infer

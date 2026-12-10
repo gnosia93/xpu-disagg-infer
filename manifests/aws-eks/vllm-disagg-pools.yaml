@@ -1,0 +1,117 @@
+# manifests/aws-eks/vllm-disagg-pools.yaml
+# Target: Amazon EKS (EC2 P5/G6e Prefill + R8i/R7i Intel Xeon AMX Decode + AWS EFA + Local NVMe)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-prefill-gpu
+  namespace: llm-serving
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: vllm-worker
+      role: prefill
+  template:
+    metadata:
+      labels:
+        app: vllm-worker
+        role: prefill
+    spec:
+      nodeSelector:
+        node.kubernetes.io/instance-type: p5.48xlarge # or g6e.12xlarge / dl2q.24xlarge
+      containers:
+        - name: vllm-prefill
+          image: vllm/vllm-openai:latest
+          args: ["--config", "/etc/vllm/vllm-prefill.yaml"]
+          env:
+            - name: FI_PROVIDER
+              value: "efa" # Force AWS Elastic Fabric Adapter (SRD protocol)
+            - name: FI_EFA_USE_DEVICE_RDMA
+              value: "1"
+          resources:
+            limits:
+              https://nvidia.com: 4
+              https://amazonaws.com: 1 # AWS EFA Device Plugin resource
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"]
+          volumeMounts:
+            - name: vllm-config
+              mountPath: /etc/vllm
+      volumes:
+        - name: vllm-config
+          configMap:
+            name: vllm-prefill-config
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm-decode-xeon-aws
+  namespace: llm-serving
+spec:
+  replicas: 4
+  selector:
+    matchLabels:
+      app: vllm-worker
+      role: decode
+  template:
+    metadata:
+      labels:
+        app: vllm-worker
+        role: decode
+    spec:
+      nodeSelector:
+        # Intel Xeon 6 (r8i/r8id) or 4th Gen Xeon (r7i/r7iz) w/ AMX + High RAM
+        node.kubernetes.io/instance-type: r8id.24xlarge
+      containers:
+        - name: vllm-decode
+          image: vllm/vllm-openai-cpu:latest
+          args: ["--config", "/etc/vllm/vllm-decode.yaml"]
+          env:
+            - name: VLLM_CPU_KVCACHE_SPACE
+              value: "512" # 512 GiB allocated in High-Memory DDR5 RAM
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: "0-47"
+            - name: FI_PROVIDER
+              value: "efa"
+          resources:
+            requests:
+              cpu: "48"
+              memory: "640Gi"
+            limits:
+              https://amazonaws.com: 1
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"]
+          volumeMounts:
+            - name: vllm-config
+              mountPath: /etc/vllm
+            - name: local-nvme-tier
+              mountPath: /mnt/nvme-kv # Replaces CXL Tier-2 on AWS via LMCache
+      volumes:
+        - name: vllm-config
+          configMap:
+            name: vllm-decode-config
+        - name: local-nvme-tier
+          hostPath:
+            path: /mnt/k8s-disks/0 # Instance Store NVMe mounted on r8id/i4i
+            type: DirectoryOrCreate
+---
+# AWS EKS Tier-1 Ingress Exposure via AWS NLB
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: llm-aws-proxy
+  namespace: llm-serving
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: 2
+      envoyService:
+        type: LoadBalancer
+        annotations:
+          service.beta.kubernetes.io/aws-load-balancer-type: "external"
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+          service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"

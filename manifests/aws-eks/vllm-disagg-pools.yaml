@@ -33,7 +33,7 @@ spec:
       nodeSelector:
         node.kubernetes.io/instance-type: p5.48xlarge # 8x H100 80GB, 32 EFA interfaces
       tolerations:
-        - key: nvidia.com/gpu # Taint on the GPU node group (terraform/eks)
+        - key: nvidia.com/gpu # Taint on the GPU node group (iac/terraform/eks, iac/cdk/eks)
           operator: Exists
           effect: NoSchedule
       containers:
@@ -128,7 +128,7 @@ spec:
         # and metal sizes (24xlarge has no EFA). r8i.48xlarge: 192 vCPU, 1,536 GiB.
         node.kubernetes.io/instance-type: r8i.48xlarge
       tolerations:
-        - key: xpu-disagg.io/xeon-decode # Taint on the Xeon node group (terraform/eks)
+        - key: xpu-disagg.io/xeon-decode # Taint on the Xeon node group (iac/terraform/eks, iac/cdk/eks)
           operator: Exists
           effect: NoSchedule
       containers:

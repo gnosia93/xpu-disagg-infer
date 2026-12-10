@@ -1,6 +1,6 @@
-# terraform/eks: EKS Cluster for xpu-disagg-infer
+# iac/terraform/eks: EKS Cluster for xpu-disagg-infer
 
-Creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the GPU and EFA device plugins. An equivalent AWS CDK (TypeScript) version is in [`cdk/eks`](../../cdk/eks/README.md); use one or the other.
+Creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the GPU and EFA device plugins. An equivalent AWS CDK (TypeScript) version is in [`iac/cdk/eks`](../../cdk/eks/README.md); use one or the other.
 
 > **Verified (2026-12):** `terraform validate` passes, and `terraform test` with mock providers plans both variants (CPU decode and GPU decode). It has **not been applied** to a real AWS account. Versions: Terraform ≥ 1.5.7, AWS provider 6.x, Helm provider 3.x, `terraform-aws-modules/eks` 21.30, `vpc` 6.9, `eks-pod-identity` 2.12.
 
@@ -21,7 +21,7 @@ Creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the 
 ## Usage
 
 ```bash
-cd terraform/eks
+cd iac/terraform/eks
 cp terraform.tfvars.example terraform.tfvars   # edit region, AZ, CIDRs, capacity reservation
 terraform init
 terraform plan
@@ -59,7 +59,7 @@ kubectl get deploy -n kube-system aws-load-balancer-controller
 Expected: `gpu` nodes report `GPU 8`, `EFA 32` and ~41 GiB hugepages. `xeon` nodes report `EFA` ≥ 1 and the hugepages from `xeon_hugepages_2mi_count`.
 
 ## Next steps
-Continue with [docs/deployment-guide.md](../../docs/deployment-guide.md) from Step 0. EFA prerequisites §3.2–3.4 of [docs/nixl-libfabric-efa-guide.md](../../docs/nixl-libfabric-efa-guide.md) are already covered by this stack. The pool manifests in `manifests/aws-eks/` carry the matching tolerations and `hugepages-2Mi` requests.
+Continue with [docs/deployment-guide.md](../../../docs/deployment-guide.md) from Step 0. EFA prerequisites §3.2–3.4 of [docs/nixl-libfabric-efa-guide.md](../../../docs/nixl-libfabric-efa-guide.md) are already covered by this stack. The pool manifests in `manifests/aws-eks/` carry the matching tolerations and `hugepages-2Mi` requests.
 
 ## Notes
 * **Cost:** `p5.48xlarge` and `4× r8i.48xlarge` are expensive. Scale the node groups to 0 (`gpu_node_count = 0`, `xeon_node_count = 0`) or `terraform destroy` when idle.

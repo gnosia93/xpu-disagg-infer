@@ -31,7 +31,7 @@ spec:
       nodeSelector:
         node.kubernetes.io/instance-type: p5.48xlarge # 8x H100 80GB, 32 EFA interfaces, 2 TiB host RAM
       tolerations:
-        - key: nvidia.com/gpu # Taint on the GPU node group (terraform/eks)
+        - key: nvidia.com/gpu # Taint on the GPU node group (iac/terraform/eks, iac/cdk/eks)
           operator: Exists
           effect: NoSchedule
       containers:
@@ -125,7 +125,7 @@ spec:
       nodeSelector:
         node.kubernetes.io/instance-type: p5.48xlarge
       tolerations:
-        - key: nvidia.com/gpu # Taint on the GPU node group (terraform/eks)
+        - key: nvidia.com/gpu # Taint on the GPU node group (iac/terraform/eks, iac/cdk/eks)
           operator: Exists
           effect: NoSchedule
       containers:

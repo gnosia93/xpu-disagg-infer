@@ -8,7 +8,7 @@ Step-by-step installation instructions for setting up the **Envoy Gateway** data
 
 ## Prerequisites
 
-> **AWS EKS:** [`terraform/eks`](../terraform/eks/README.md) or [`cdk/eks`](../cdk/eks/README.md) creates a cluster that meets every AWS prerequisite below: K8s 1.37, GPU/Xeon EFA node groups in one subnet with EFA security-group rules, hugepages, static CPU Manager, NVIDIA + EFA device plugins, and the AWS Load Balancer Controller.
+> **AWS EKS:** [`iac/terraform/eks`](../iac/terraform/eks/README.md) or [`iac/cdk/eks`](../iac/cdk/eks/README.md) creates a cluster that meets every AWS prerequisite below: K8s 1.37, GPU/Xeon EFA node groups in one subnet with EFA security-group rules, hugepages, static CPU Manager, NVIDIA + EFA device plugins, and the AWS Load Balancer Controller.
 
 * Kubernetes cluster `v1.32+` (required by Envoy AI Gateway v1.3)
 * `kubectl` and `helm` (`v3.14+` with OCI registry support) installed

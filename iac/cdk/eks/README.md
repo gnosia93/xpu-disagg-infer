@@ -1,6 +1,6 @@
-# cdk/eks: EKS Cluster for xpu-disagg-infer (AWS CDK, TypeScript)
+# iac/cdk/eks: EKS Cluster for xpu-disagg-infer (AWS CDK, TypeScript)
 
-The CDK equivalent of [`terraform/eks`](../../terraform/eks/README.md). It creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the GPU and EFA device plugins. **Use one of the two, not both.**
+The CDK equivalent of [`iac/terraform/eks`](../../terraform/eks/README.md). It creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the GPU and EFA device plugins. **Use one of the two, not both.**
 
 > **Verified (2026-12):** `tsc` passes, and `cdk synth` produces the expected template for both variants (CPU decode and GPU decode). It has **not been deployed** to a real AWS account. Versions: `aws-cdk-lib` 2.278.0 (`aws-eks-v2`, stable), `aws-cdk` CLI 2.1149.0, `@aws-cdk/lambda-layer-kubectl-v37` 2.0.0, Node.js ≥ 22.
 
@@ -21,7 +21,7 @@ The CDK equivalent of [`terraform/eks`](../../terraform/eks/README.md). It creat
 ## Usage
 
 ```bash
-cd cdk/eks
+cd iac/cdk/eks
 npm ci                       # or: npm install
 npx cdk bootstrap aws://<account>/<region>    # once per account/region
 
@@ -70,6 +70,6 @@ aws ec2 describe-instance-type-offerings --location-type availability-zone \
 * `cdk synth` warns that the IRSA `OidcProvider` construct is deprecated in favor of `OidcProviderNative`. That warning comes from the built-in ALB controller and is harmless.
 
 ## Verify / next steps
-Same as [terraform/eks](../../terraform/eks/README.md#verify): check `nvidia.com/gpu`, `vpc.amazonaws.com/efa` and `hugepages-2Mi` on the nodes, then continue with [docs/deployment-guide.md](../../docs/deployment-guide.md).
+Same as [iac/terraform/eks](../../terraform/eks/README.md#verify): check `nvidia.com/gpu`, `vpc.amazonaws.com/efa` and `hugepages-2Mi` on the nodes, then continue with [docs/deployment-guide.md](../../../docs/deployment-guide.md).
 
 **Cost:** scale the node groups to 0 or `npx cdk destroy` when idle.

@@ -38,7 +38,7 @@ Plugin build dependencies: **libfabric ≥ 1.21.0** (the AWS EFA installer provi
 
 ## 3. EKS Prerequisites
 
-> [`terraform/eks`](../terraform/eks/README.md) and [`cdk/eks`](../cdk/eks/README.md) implement §3.1–3.4: EFA node groups in a single subnet, all-traffic self rules on the shared node security group, the EFA device plugin, and hugepages on the Xeon nodes. The AL2023 NVIDIA AMI reserves hugepages on the GPU nodes itself.
+> [`iac/terraform/eks`](../iac/terraform/eks/README.md) and [`iac/cdk/eks`](../iac/cdk/eks/README.md) implement §3.1–3.4: EFA node groups in a single subnet, all-traffic self rules on the shared node security group, the EFA device plugin, and hugepages on the Xeon nodes. The AL2023 NVIDIA AMI reserves hugepages on the GPU nodes itself.
 
 ### 3.1 EFA-capable instance types
 

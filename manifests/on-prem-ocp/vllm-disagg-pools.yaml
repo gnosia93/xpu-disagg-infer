@@ -1,47 +1,96 @@
 # manifests/on-prem-ocp/vllm-disagg-pools.yaml
-# Target: Bare-Metal / OpenShift OCP Liquid-Cooled Racks (RoCEv2 + CXL Memory Pooling)
+# Target: Bare-Metal / OpenShift OCP Liquid-Cooled Racks (RoCEv2 + Xeon 6 MRDIMM + CXL Memory Expansion)
+#
+# Prerequisites (see docs/deployment-guide.md):
+#   - Namespace `llm-serving`, Secret `hf-token` (key: token; optional for the ungated Qwen model),
+#     ConfigMaps `vllm-prefill-config` / `vllm-decode-config`
+#   - NVIDIA GPU Operator (nvidia.com/gpu), RDMA shared device plugin (rdma/roce_gids)
+#   - Node Feature Discovery (NFD) for the AMX CPU feature label
+#   - Decode image built from docker/Dockerfile.cpu-nixl and pushed to your registry
+#   - OpenShift: the vLLM Pods need an SCC that allows IPC_LOCK / SYS_NICE
+#
+# Port layout (InferencePool targetPort = 8000 on every Pod):
+#   Prefill Pod : vLLM :8000
+#   Decode  Pod : llm-d disagg sidecar :8000  ->  vLLM :8200 (localhost)
+# KVEvents: vLLM binds :5557 (topic kv@<model>); the llm-d EPP discovers and dials every Pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: vllm-prefill-gpu
   namespace: llm-serving
 spec:
-  replicas: 2
+  replicas: 4 # 1 GPU per replica (TP=1)
   selector:
     matchLabels:
       app: vllm-worker
-      role: prefill
+      llm-d.ai/role: prefill
   template:
     metadata:
       labels:
         app: vllm-worker
-        role: prefill
+        llm-d.ai/role: prefill # Used by the llm-d prefill-filter
     spec:
       nodeSelector:
-        accelerator: nvidia-h100 # or intel-gaudi3
+        nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3 # Label set by GPU Feature Discovery (GPU Operator)
       containers:
         - name: vllm-prefill
-          image: vllm/vllm-openai:latest
-          args: ["--config", "/etc/vllm/vllm-prefill.yaml"]
+          image: vllm/vllm-openai:v0.35.0 # Must equal the decode image's vLLM version (NIXL handshake)
+          args: ["--config", "/etc/vllm/vllm-prefill.yaml", "--port", "8000"]
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: zmq-kv-pub
+              containerPort: 5557
+            - name: zmq-kv-replay
+              containerPort: 5558
+            - name: nixl-side
+              containerPort: 5600
           env:
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+                  optional: true
             - name: UCX_TLS
-              value: "rc,ud,sm,self" # Force RoCEv2 / InfiniBand RDMA
+              value: "rc,ud,sm,self,cuda_copy,cuda_ipc" # RoCEv2 / InfiniBand RDMA + GPU memory
             - name: UCX_NET_DEVICES
               value: "mlx5_0:1"
           resources:
             limits:
-              https://nvidia.com: 4
+              nvidia.com/gpu: 1
               rdma/roce_gids: 1 # On-prem RDMA device plugin resource
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 120
           securityContext:
             capabilities:
               add: ["IPC_LOCK"] # Required for RDMA memory pinning
           volumeMounts:
             - name: vllm-config
               mountPath: /etc/vllm
+            - name: dshm
+              mountPath: /dev/shm
       volumes:
         - name: vllm-config
           configMap:
             name: vllm-prefill-config
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -53,50 +102,108 @@ spec:
   selector:
     matchLabels:
       app: vllm-worker
-      role: decode
+      llm-d.ai/role: decode
   template:
     metadata:
       labels:
         app: vllm-worker
-        role: decode
+        llm-d.ai/role: decode # Used by the llm-d decode-filter
     spec:
       nodeSelector:
-        https://intel.com: xeon-6 # Granite Rapids w/ AMX & MRDIMM
-        https://intel.com: "enabled"
+        feature.node.kubernetes.io/cpu-cpuid.AMXBF16: "true" # NFD label: Intel AMX available
+        cpu.intel.com/generation: xeon-6                      # Custom label: Granite Rapids w/ MRDIMM + CXL
       containers:
+        - name: disagg-sidecar
+          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0 # Same version as the EPP
+          args:
+            - "--port=8000"
+            - "--model-server-port=8200"
+            - "--kv-connector=nixlv2"
+            - "--secure-serving=false" # Default is TLS; the InferencePool/Envoy path uses plain HTTP
+          ports:
+            - name: http
+              containerPort: 8000
+          resources:
+            requests:
+              cpu: "1"
+              memory: "1Gi"
         - name: vllm-decode
-          image: vllm/vllm-openai-cpu:latest
-          # Interleave local MRDIMM (NUMA 0,1) + CXL Memory Drawer (NUMA 2,3) for Multi-TB KV Cache
-          command: ["numactl", "--interleave=0,1,2,3", "vllm", "serve", "--config", "/etc/vllm/vllm-decode.yaml"]
+          image: <your-registry>/vllm-openai-cpu-nixl:v0.35.0 # Built from docker/Dockerfile.cpu-nixl
+          # Interleave local MRDIMM (NUMA 0,1) + CXL memory expander (NUMA 2,3) for a multi-TB KV cache.
+          # Verify NUMA IDs with `numactl -H`; CXL memory usually appears as CPU-less NUMA nodes.
+          # Requires numactl in the image (present in the vLLM CPU image) and SYS_NICE.
+          command: ["numactl", "--interleave=0,1,2,3", "vllm", "serve"]
+          args: ["--config", "/etc/vllm/vllm-decode.yaml", "--port", "8200"]
+          ports:
+            - name: vllm
+              containerPort: 8200
+            - name: zmq-kv-pub
+              containerPort: 5557
+            - name: zmq-kv-replay
+              containerPort: 5558
+            - name: nixl-side
+              containerPort: 5600
           env:
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+                  optional: true
             - name: VLLM_CPU_KVCACHE_SPACE
-              value: "1024" # 1 TiB pooled across DDR5/MRDIMM + CXL
+              value: "1536" # 1.5 TiB pooled across DDR5/MRDIMM + CXL
             - name: VLLM_CPU_OMP_THREADS_BIND
-              value: "0-63"
+              value: "0-63" # Explicit cores (numactl handles memory placement); static CPU Manager required
             - name: UCX_TLS
               value: "rc,ud,sm,self"
+            - name: UCX_NET_DEVICES
+              value: "mlx5_0:1"
           resources:
             requests:
               cpu: "64"
-              memory: "1200Gi"
+              memory: "1700Gi" # weights ~61 GiB + KV 1.5 TiB + overhead
             limits:
+              cpu: "64"
+              memory: "1700Gi"
               rdma/roce_gids: 1
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8200
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8200
+            periodSeconds: 10
+            failureThreshold: 120
           securityContext:
             capabilities:
-              add: ["IPC_LOCK", "SYS_NICE"]
+              add: ["IPC_LOCK", "SYS_NICE"] # SYS_NICE needed for numactl memory policy
           volumeMounts:
             - name: vllm-config
               mountPath: /etc/vllm
+            - name: dshm
+              mountPath: /dev/shm
       volumes:
         - name: vllm-config
           configMap:
             name: vllm-decode-config
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi
 ---
 # On-Premises Ingress Exposure via MetalLB (BGP)
+# Same name as the AWS EnvoyProxy so manifests/common/gateway.yaml works in both environments.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
-  name: llm-onprem-proxy
+  name: llm-gateway-proxy
   namespace: llm-serving
 spec:
   provider:
@@ -108,3 +215,5 @@ spec:
         type: LoadBalancer
         annotations:
           metallb.universe.tf/address-pool: ai-serving-vip-pool
+  shutdown:
+    drainTimeout: 300s # Let long SSE token streams finish during rolling updates

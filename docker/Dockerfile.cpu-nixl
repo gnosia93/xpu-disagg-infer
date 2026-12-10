@@ -1,0 +1,37 @@
+# docker/Dockerfile.cpu-nixl
+# vLLM CPU image + NIXL (UCX backend) for the Xeon Decode workers.
+#
+# The stock vllm/vllm-openai-cpu image does not install NIXL, so NixlConnector fails on it.
+# vLLM's docs (docs/features/nixl_connector_usage.md) instruct non-CUDA platforms to build
+# NIXL + UCX from source with tools/install_nixl_from_source_ubuntu.py — this image does exactly that.
+#
+# Build & push (x86_64 Xeon nodes):
+#   docker build --platform linux/amd64 -f docker/Dockerfile.cpu-nixl \
+#     -t <your-registry>/vllm-openai-cpu-nixl:v0.35.0 .
+#   docker push <your-registry>/vllm-openai-cpu-nixl:v0.35.0
+# Then set the decode image in manifests/*/vllm-disagg-pools.yaml.
+#
+# Keep VLLM_VERSION identical to the GPU prefill image (NIXL handshake checks the vLLM version) and
+# NIXL_VERSION identical to the GPU image's pin (vLLM requirements/kv_connectors.txt: nixl == 1.5.2).
+ARG VLLM_VERSION=v0.35.0
+FROM vllm/vllm-openai-cpu:${VLLM_VERSION}
+
+ARG VLLM_VERSION
+ARG NIXL_VERSION=1.5.2
+
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# The script installs its own build deps (apt) when run as root, builds UCX (+verbs) and NIXL,
+# and pip-installs the NIXL wheel into the image's venv (/opt/venv).
+RUN curl -fsSL -o /tmp/install_nixl_from_source_ubuntu.py \
+      "https://raw.githubusercontent.com/vllm-project/vllm/${VLLM_VERSION}/tools/install_nixl_from_source_ubuntu.py" \
+ && NIXL_VERSION=${NIXL_VERSION} python3 /tmp/install_nixl_from_source_ubuntu.py \
+ && python3 -c "import nixl; print('nixl OK')" \
+ && rm -rf /tmp/install_nixl_from_source_ubuntu.py /tmp/ucx_source /tmp/nixl_source /tmp/wheels_cache /root/.cache
+# NOTE: /tmp/ucx_install is intentionally kept — UCX dlopen()s its transport modules (lib/ucx/*.so)
+#       from its install prefix at runtime; removing it can silently drop RDMA transports.
+
+ENTRYPOINT ["vllm", "serve"]

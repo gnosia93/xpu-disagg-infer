@@ -1,44 +1,74 @@
 # manifests/aws-eks/vllm-disagg-pools.yaml
-# Target: Amazon EKS (EC2 P5/G6e Prefill + R8i/R7i Intel Xeon AMX Decode + AWS EFA + Local NVMe)
+# Target: Amazon EKS (EC2 P5 GPU Prefill + R8i Intel Xeon 6 AMX Decode + AWS EFA)
+#
+# Prerequisites (see docs/deployment-guide.md):
+#   - Namespace `llm-serving`, Secret `hf-token` (key: token; optional for the ungated Qwen model),
+#     ConfigMaps `vllm-prefill-config` / `vllm-decode-config`
+#   - NVIDIA device plugin (nvidia.com/gpu) and AWS EFA device plugin (vpc.amazonaws.com/efa)
+#   - Decode image built from docker/Dockerfile.cpu-nixl and pushed to your registry
+#
+# Port layout (InferencePool targetPort = 8000 on every Pod):
+#   Prefill Pod : vLLM :8000
+#   Decode  Pod : llm-d disagg sidecar :8000  ->  vLLM :8200 (localhost)
+# KVEvents: vLLM binds :5557 (topic kv@<model>); the llm-d EPP discovers and dials every Pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: vllm-prefill-gpu
   namespace: llm-serving
 spec:
-  replicas: 2
+  replicas: 4 # 1 GPU per replica (TP=1); up to 8 per p5.48xlarge
   selector:
     matchLabels:
       app: vllm-worker
-      role: prefill
+      llm-d.ai/role: prefill
   template:
     metadata:
       labels:
         app: vllm-worker
-        role: prefill
+        llm-d.ai/role: prefill # Used by the llm-d prefill-filter
     spec:
       nodeSelector:
-        node.kubernetes.io/instance-type: p5.48xlarge # or g6e.12xlarge / dl2q.24xlarge
+        node.kubernetes.io/instance-type: p5.48xlarge # 8x H100 80GB, 32 EFA interfaces
       containers:
         - name: vllm-prefill
-          image: vllm/vllm-openai:latest
-          args: ["--config", "/etc/vllm/vllm-prefill.yaml"]
+          image: vllm/vllm-openai:v0.35.0 # Must equal the decode image's vLLM version (NIXL handshake)
+          args: ["--config", "/etc/vllm/vllm-prefill.yaml", "--port", "8000"]
           ports:
             - name: http
               containerPort: 8000
             - name: zmq-kv-pub
-              containerPort: 5557 # Publishes KVEvents to llm-d EPP
+              containerPort: 5557 # KVEvents PUB (EPP subscribes)
             - name: zmq-kv-replay
               containerPort: 5558
+            - name: nixl-side
+              containerPort: 5600 # NIXL side-channel (handshake / metadata)
           env:
-            - name: FI_PROVIDER
-              value: "efa" # Force AWS Elastic Fabric Adapter (SRD protocol)
-            - name: FI_EFA_USE_DEVICE_RDMA
-              value: "1"
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+                  optional: true
           resources:
             limits:
-              https://nvidia.com: 4
-              https://amazonaws.com: 1 # AWS EFA Device Plugin resource
+              nvidia.com/gpu: 1
+              vpc.amazonaws.com/efa: 4 # 32 EFA interfaces / 8 GPUs per p5.48xlarge
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 10
+            failureThreshold: 120 # Up to 20 min for weight download / load
           securityContext:
             capabilities:
               add: ["IPC_LOCK"] # Required for RDMA memory pinning
@@ -46,7 +76,7 @@ spec:
             - name: vllm-config
               mountPath: /etc/vllm
             - name: dshm
-              mountPath: /dev/shm # Required for multi-GPU NCCL tensor parallelism
+              mountPath: /dev/shm
       volumes:
         - name: vllm-config
           configMap:
@@ -62,66 +92,108 @@ metadata:
   name: vllm-decode-xeon-aws
   namespace: llm-serving
 spec:
-  replicas: 4
+  replicas: 4 # One Pod per r8i.48xlarge node
   selector:
     matchLabels:
       app: vllm-worker
-      role: decode
+      llm-d.ai/role: decode
   template:
     metadata:
       labels:
         app: vllm-worker
-        role: decode
+        llm-d.ai/role: decode # Used by the llm-d decode-filter
     spec:
       nodeSelector:
-        # Intel Xeon 6 (r8i/r8id) or 4th Gen Xeon (r7i/r7iz) w/ AMX + High RAM
-        node.kubernetes.io/instance-type: r8id.24xlarge
+        # Intel Xeon 6 (Granite Rapids) w/ AMX. EFA is only available on r8i/r8id 48xlarge, 96xlarge
+        # and metal sizes (24xlarge has no EFA). r8i.48xlarge: 192 vCPU, 1,536 GiB.
+        node.kubernetes.io/instance-type: r8i.48xlarge
       containers:
-        - name: vllm-decode
-          image: vllm/vllm-openai-cpu:latest
-          args: ["--config", "/etc/vllm/vllm-decode.yaml"]
+        # llm-d disagg sidecar: receives the request from Envoy, reads the x-llm-d-prefiller-host-port
+        # header set by the EPP, runs Prefill on the selected GPU Pod, then forwards to local vLLM Decode.
+        - name: disagg-sidecar
+          image: ghcr.io/llm-d/llm-d-router-disagg-sidecar:v1.1.0 # Same version as the EPP
+          args:
+            - "--port=8000"
+            - "--model-server-port=8200"
+            - "--kv-connector=nixlv2"
+            - "--secure-serving=false" # Default is TLS; the InferencePool/Envoy path uses plain HTTP
           ports:
             - name: http
               containerPort: 8000
-            - name: zmq-kv-pub
-              containerPort: 5557 # Publishes cached DDR5/NVMe KV blocks to llm-d EPP
-            - name: zmq-kv-replay
-              containerPort: 5558
-          env:
-            - name: VLLM_CPU_KVCACHE_SPACE
-              value: "512" # 512 GiB allocated in High-Memory DDR5 RAM
-            - name: VLLM_CPU_OMP_THREADS_BIND
-              value: "0-47"
-            - name: FI_PROVIDER
-              value: "efa"
           resources:
             requests:
-              cpu: "48"
-              memory: "640Gi"
+              cpu: "1"
+              memory: "1Gi"
+        - name: vllm-decode
+          image: <your-registry>/vllm-openai-cpu-nixl:v0.35.0 # Built from docker/Dockerfile.cpu-nixl
+          args: ["--config", "/etc/vllm/vllm-decode.yaml", "--port", "8200"]
+          ports:
+            - name: vllm
+              containerPort: 8200
+            - name: zmq-kv-pub
+              containerPort: 5557
+            - name: zmq-kv-replay
+              containerPort: 5558
+            - name: nixl-side
+              containerPort: 5600
+          env:
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hf-token
+                  key: token
+                  optional: true
+            - name: VLLM_CPU_KVCACHE_SPACE
+              value: "1024" # GiB of DDR5 for the KV cache (BF16 weights ~61 GiB on top)
+            - name: VLLM_CPU_OMP_THREADS_BIND
+              value: "auto" # NUMA-aware core binding; NIXL reserves one core per NUMA node
+          resources:
+            requests:
+              cpu: "176"
+              memory: "1200Gi"
             limits:
-              https://amazonaws.com: 1
+              cpu: "176"          # requests == limits -> Guaranteed QoS (exclusive cores w/ static CPU Manager)
+              memory: "1200Gi"
+              vpc.amazonaws.com/efa: 1
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8200
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8200
+            periodSeconds: 10
+            failureThreshold: 120
           securityContext:
             capabilities:
               add: ["IPC_LOCK"]
           volumeMounts:
             - name: vllm-config
-              mountPath: /etc/vllm # Contains both vllm-decode.yaml & lmcache-tiering.yaml
-            - name: local-nvme-tier
-              mountPath: /mnt/nvme-kv # Replaces CXL Tier-2 on AWS via LMCache
+              mountPath: /etc/vllm
+            - name: dshm
+              mountPath: /dev/shm
       volumes:
         - name: vllm-config
           configMap:
             name: vllm-decode-config
-        - name: local-nvme-tier
-          hostPath:
-            path: /mnt/k8s-disks/0 # Instance Store NVMe mounted on r8id/i4i
-            type: DirectoryOrCreate
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Gi
 ---
 # AWS EKS Tier-1 Ingress Exposure via AWS NLB
+# Referenced by the Gateway in manifests/common/gateway.yaml (spec.infrastructure.parametersRef).
+# The on-prem manifest defines an EnvoyProxy with the SAME name, so the common Gateway works in both environments.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:
-  name: llm-aws-proxy
+  name: llm-gateway-proxy
   namespace: llm-serving
 spec:
   provider:
@@ -135,3 +207,5 @@ spec:
           service.beta.kubernetes.io/aws-load-balancer-type: "external"
           service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
           service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+  shutdown:
+    drainTimeout: 300s # Let long SSE token streams finish during rolling updates

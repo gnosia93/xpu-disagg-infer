@@ -1,31 +1,360 @@
 # manifests/common/llmd-routing.yaml
-# Common KV-Cache Aware & Disaggregated P/D Routing Layer (Shared by On-Prem & AWS EKS)
+# GENERATED — do not edit by hand. Raw-manifest equivalent of the Helm install (deployment-guide Step 3 Option A):
+# llm-d Router v1.1.0 EPP (+ vLLM render tokenizer sidecar), RBAC, plugin ConfigMap, Service, InferencePool.
+#
+# Regenerate after editing manifests/common/values-pd.yaml:
+#   helm template hetero-vllm-pool oci://ghcr.io/llm-d/charts/llm-d-router-gateway --version v1.1.0 \
+#     -n llm-serving -f manifests/common/values-pd.yaml > manifests/common/llmd-routing.yaml.body
+#   (then prepend this header)
+#
+# Use EITHER this file OR the Helm release — not both.
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: hetero-vllm-pool-epp
+  namespace: llm-serving
+  labels:
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
+
+---
+# Source: llm-d-router-gateway/templates/epp.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hetero-vllm-pool-epp
+  namespace: llm-serving
+data:
+  default-plugins.yaml: |
+    apiVersion: llm-d.ai/v1
+    kind: EndpointPickerConfig
+    plugins:
+    - type: queue-scorer
+    - type: kv-cache-utilization-scorer
+    - type: prefix-cache-scorer
+    - type: metrics-data-source
+      parameters:
+        scheme: "http"
+        path: "/metrics"
+        insecureSkipVerify: true
+    - type: core-metrics-extractor
+    schedulingProfiles:
+    - name: default
+      plugins:
+      - pluginRef: queue-scorer
+        weight: 2
+      - pluginRef: kv-cache-utilization-scorer
+        weight: 2
+      - pluginRef: prefix-cache-scorer
+        weight: 3
+  payload-agnostic.yaml: |
+    # Request-format agnostic routing. Use this when the request format is
+    # unknown or unsupported, so the EPP cannot rely on scorers that read the
+    # request body (e.g. the prefix-cache scorer). The passthrough parser does
+    # not parse the body, and routing falls back to backend-state scorers:
+    #   - active-request-scorer  : prefers the least busy endpoint
+    #   - session-affinity-scorer: keeps a session pinned to the same endpoint
+    # Select it by setting router.epp.pluginsConfigFile: payload-agnostic.yaml
+    apiVersion: llm-d.ai/v1
+    kind: EndpointPickerConfig
+    plugins:
+    - type: passthrough-parser
+    - type: active-request-scorer
+    - type: session-affinity-scorer
+    requestHandler:
+      parsers:
+      - pluginRef: passthrough-parser
+    schedulingProfiles:
+    - name: default
+      plugins:
+      - pluginRef: active-request-scorer
+        weight: 1
+      - pluginRef: session-affinity-scorer
+        weight: 1
+  pd-precise.yaml: |
+    apiVersion: llm-d.ai/v1
+    kind: EndpointPickerConfig
+    plugins:
+      # --- Data layer: engine metrics + per-Pod KV-event subscriptions ---
+      - type: metrics-data-source
+      - type: core-metrics-extractor
+      - type: endpoint-notification-source
+  
+      # --- Exact tokenization via the vLLM render sidecar (localhost:8000 in the EPP Pod) ---
+      - type: token-producer
+        parameters:
+          modelName: "Qwen/Qwen3-30B-A3B-Instruct-2507"
+          vllm:
+            url: "http://localhost:8000"
+  
+      # --- Precise prefix-cache index fed by vLLM KVEvents ---
+      # The EPP dials every discovered Pod on :5557 (vLLM binds tcp://*:5557, topic kv@<model>).
+      # Block size / hash seed are recomputed by the EPP and need not match the engine.
+      - type: precise-prefix-cache-producer
+        parameters:
+          tokenProcessorConfig:
+            blockSizeTokens: 16
+          speculativeIndexing: true
+          indexerConfig:
+            kvBlockIndexConfig:
+              enableMetrics: true
+            # Tier weights use the defaults (gpu 1.0, cpu 0.8, storage/disk 0.6, ...).
+            # vLLM reports blocks of the Xeon CPU KV cache with medium "GPU" (its default block-pool
+            # medium), so prefill (HBM) and decode (DRAM/CXL) Pods are scored as the same "gpu" tier.
+          kvEventsConfig:
+            topicFilter: "kv@"
+            discoverPods: true
+            podDiscoveryConfig:
+              socketPort: 5557
+  
+      # --- Scorers / filters / picker ---
+      - type: prefix-cache-scorer
+        parameters:
+          prefixMatchInfoProducerName: precise-prefix-cache-producer
+      - type: queue-scorer
+      - type: kv-cache-utilization-scorer
+      - type: prefill-filter # Pods labeled llm-d.ai/role=prefill
+      - type: decode-filter  # Pods labeled llm-d.ai/role=decode
+      - type: max-score-picker
+  
+      # --- P/D decision: run remote prefill on GPU only when >= 256 prompt tokens are uncached
+      #     on the chosen Xeon decode Pod; shorter suffixes are prefilled locally on the CPU.
+      - type: prefix-based-pd-decider
+        parameters:
+          nonCachedTokens: 256
+          # Read the PRECISE index (default would be the approximate producer)
+          prefixMatchInfoProducerName: precise-prefix-cache-producer
+      - type: disagg-profile-handler
+        parameters:
+          deciders:
+            prefill: prefix-based-pd-decider
+  
+    dataLayer:
+      sources:
+        - pluginRef: metrics-data-source
+          extractors:
+            - pluginRef: core-metrics-extractor
+        - pluginRef: endpoint-notification-source
+          extractors:
+            - pluginRef: precise-prefix-cache-producer
+  
+    schedulingProfiles:
+      - name: prefill
+        plugins:
+          - pluginRef: prefill-filter
+          - pluginRef: prefix-cache-scorer
+            weight: 3
+          - pluginRef: queue-scorer
+            weight: 1
+          - pluginRef: max-score-picker
+      - name: decode
+        plugins:
+          - pluginRef: decode-filter
+          - pluginRef: prefix-cache-scorer
+            weight: 3
+          - pluginRef: kv-cache-utilization-scorer
+            weight: 2
+          - pluginRef: max-score-picker
+
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: "hetero-vllm-pool-llm-serving-epp"
+  labels:
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
+rules:
+- apiGroups:
+    - authentication.k8s.io
+  resources:
+    - tokenreviews
+  verbs:
+    - create
+- apiGroups:
+    - authorization.k8s.io
+  resources:
+    - subjectaccessreviews
+  verbs:
+    - create
+
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: "hetero-vllm-pool-llm-serving-epp"
+subjects:
+- kind: ServiceAccount
+  name: hetero-vllm-pool-epp
+  namespace: llm-serving
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: "hetero-vllm-pool-llm-serving-epp"
+
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hetero-vllm-pool-epp-non-sa
+  namespace: llm-serving
+  labels:
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
+rules:
+- apiGroups: ["llm-d.ai"]
+  resources: ["inferenceobjectives", "inferencemodelrewrites"]
+  verbs: ["get", "watch", "list"]
+- apiGroups: ["inference.networking.k8s.io"]
+  resources: ["inferencepools"]
+  verbs: ["get", "watch", "list"]
+
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: hetero-vllm-pool-epp-sa
+  namespace: llm-serving
+  labels:
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "watch", "list"]
+
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hetero-vllm-pool-epp-non-sa
+  namespace: llm-serving
+subjects:
+- kind: ServiceAccount
+  name: hetero-vllm-pool-epp
+  namespace: llm-serving
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hetero-vllm-pool-epp-non-sa
+
+---
+# Source: llm-d-router-gateway/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: hetero-vllm-pool-epp-sa
+  namespace: llm-serving
+subjects:
+- kind: ServiceAccount
+  name: hetero-vllm-pool-epp
+  namespace: llm-serving
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: hetero-vllm-pool-epp-sa
+
+---
+# Source: llm-d-router-gateway/templates/epp.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: hetero-vllm-pool-epp
+  namespace: llm-serving
+  labels:
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
+    llm-d.ai/model-server-type: "vllm"
+spec:
+  selector:
+    llm-d-router-gateway: hetero-vllm-pool-epp
+  ports:
+    - name: grpc-ext-proc
+      protocol: TCP
+      port: 9002
+      appProtocol: kubernetes.io/h2c
+    - name: http-metrics
+      protocol: TCP
+      port: 9090
+  type: ClusterIP
+
+
+
+---
+# Source: llm-d-router-gateway/templates/epp.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: llmd-epp
+  name: hetero-vllm-pool-epp
   namespace: llm-serving
   labels:
-    app: llmd-epp
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
+    llm-d.ai/igw-mode: llm-d-router-gateway
 spec:
-  replicas: 2 # HA Active-Standby / Multi-replica with KVEvents sync
+  replicas: 1
+  strategy:
+    # The current recommended EPP deployment pattern is to have a single active replica. This ensures
+    # optimal performance of the stateful operations such prefix cache aware scorer.
+    # The Recreate strategy the old replica is killed immediately, and allow the new replica(s) to
+    # quickly take over. This is particularly important in the high availability set up with leader
+    # election, as the rolling update strategy would prevent the old leader being killed because
+    # otherwise the maxUnavailable would be 100%.
+    #
+    # With replicas > 1 this also means the Deployment never reports Available=True,
+    # because standby replicas stay NotReady by design. Set router.epp.deploymentStrategy
+    # if that blocks your tooling; see "Multi-replica EPP and Helm --wait" in the chart README.
+    type: Recreate
   selector:
     matchLabels:
-      app: llmd-epp
+      llm-d-router-gateway: hetero-vllm-pool-epp
   template:
     metadata:
       labels:
-        app: llmd-epp
+        llm-d-router-gateway: hetero-vllm-pool-epp
+        llm-d.ai/igw-mode: llm-d-router-gateway
+      annotations:
+        checksum/config: 96cb892fc534da44449746705407ff449b22375222303886213b12b1385b82b8
     spec:
+
+      serviceAccountName: hetero-vllm-pool-epp
+      # Conservatively, this timeout should mirror the longest grace period of the pods within the pool
+      terminationGracePeriodSeconds: 130
       containers:
         - name: epp
-          image: ghcr.io/llm-d/llm-d-inference-scheduler:latest
+          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
+          imagePullPolicy: IfNotPresent
           args:
-            - "--pool-name=hetero-vllm-pool"
-            - "--pool-namespace=llm-serving"
-            - "--grpc-port=9002"
-            - "--grpc-health-port=9003"
-            - "--config-file=/etc/llmd/epp-pd-config.yaml"
+              - --pool-name
+              - hetero-vllm-pool
+              # The pool namespace is optional because EPP can default to the NAMESPACE env var.
+              - --pool-namespace
+              - llm-serving
+              - --pool-group
+              - "inference.networking.k8s.io"
+              - --zap-encoder
+              - "json"
+              - --config-file
+              - "/config/pd-precise.yaml"
+              - --grpc-health-port
+              - "9003"
+              # Pass additional flags via the router.epp.flags field in values.yaml.
+              # Render them as --flag=value so boolean values are parsed correctly.
+              - --tracing=false
+          resources:
+            
+            limits:
+              memory: 16Gi
+            requests:
+              cpu: "8"
+              memory: 8Gi
           ports:
             - name: grpc
               containerPort: 9002
@@ -33,145 +362,118 @@ spec:
               containerPort: 9003
             - name: metrics
               containerPort: 9090
+          # Startup gets its own budget so liveness cannot restart the
+          # container while it is still initializing.
+          startupProbe:
+            grpc:
+              port: 9003
+              service: liveness
+            periodSeconds: 5
+            failureThreshold: 60
+            timeoutSeconds: 5
+          livenessProbe:
+            grpc:
+              port: 9003
+              service: liveness
+            periodSeconds: 10
+          readinessProbe:
+            grpc:
+              port: 9003
+              service: readiness
+            periodSeconds: 2
+          # Give endpoint removal time to propagate before SIGTERM.
+          # Kubelet performs the delay without a shell in the distroless EPP image.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
+          env:
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # Without a soft limit the Go GC lets garbage grow to twice the live heap,
+            # which can pass the container limit and get the EPP OOM-killed.
+            - name: GOMEMLIMIT
+              valueFrom:
+                resourceFieldRef:
+                  resource: limits.memory
+                  divisor: "1"
+            
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  key: token
+                  name: hf-token
           volumeMounts:
-            - name: epp-config
-              mountPath: /etc/llmd
+            - name: plugins-config-volume
+              mountPath: "/config"
+        - name: vllm-render
+          image: docker.io/vllm/vllm-openai-cpu:v0.35.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - vllm
+            - launch
+            - render
+          args:
+            - "Qwen/Qwen3-30B-A3B-Instruct-2507"
+            - "--port=8000"
+          ports:
+            - name: render-http
+              containerPort: 8000
+          readinessProbe:
+            failureThreshold: 60
+            httpGet:
+              path: /health
+              port: render-http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+          env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  key: token
+                  name: hf-token
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+          volumeMounts:
+            - mountPath: /root/.cache/huggingface
+              name: model-cache
+        
       volumes:
-        - name: epp-config
+        - name: model-cache
+          emptyDir: {}
+        - name: plugins-config-volume
           configMap:
-            name: llmd-epp-config
----
-# EPP Disaggregated Prefill/Decode & KV-Cache Scoring Policy
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: llmd-epp-config
-  namespace: llm-serving
-data:
-  epp-pd-config.yaml: |
-    apiVersion: inference.networking.x-k8s.io/v1alpha1
-    kind: EndpointPickerConfig
-    featureGates:
-      - dataLayer # KVEvents 및 실시간 메트릭 수집 활성화
-    plugins:
-      # 1. P/D 분리 라우팅용 요청 헤더 처리
-      - type: prefill-header-handler
-
-      # 2. 정밀 토크나이징을 위한 vLLM Render 프로듀서 (토크나이저 불일치 해결)
-      - type: vllm-render-producer
-        parameters:
-          # 백엔드 vLLM과 동일한 모델/토크나이저 경로 또는 엔드포인트 지정
-          modelName: "Qwen/Qwen2.5-72B-Instruct" # 실제 서빙 모델명으로 변경 필요
-
-      # 3. 정밀 Prefix Cache 스코어러 (KVEvents + 실제 토큰 ID 기반)
-      - type: precise-prefix-cache-scorer
-        parameters:
-          tokenProcessorConfig:
-            blockSize: 16 # vLLM의 --block-size와 일치
-            hashSeed: "42"
-          kvEventsConfig:
-            zmqEndpoint: "tcp://*:5557" # vLLM 파드들이 KV 이벤트를 발행(PUB)하는 포트
-            topicFilter: "kv@"
-          indexerConfig:
-            prefixStoreConfig:
-              blockSize: 16
-              lruCapacityPerServer: 31250 # 파드당 최대 추적 블록 수 (약 50만 토큰)
-
-      # 4. 부하 및 메모리 스코어러
-      - type: queue-scorer
-      - type: kv-cache-utilization-scorer
-
-      # 5. Prefill / Decode 역할별 파드 필터
-      - type: prefill-filter
-        parameters:
-          labelSelector:
-            matchLabels:
-              role: prefill # GPU / Gaudi 풀
-      - type: decode-filter
-        parameters:
-          labelSelector:
-            matchLabels:
-              role: decode  # Intel Xeon AMX/CXL 풀
-
-    # 6. P/D 프로파일 선택기 (헤더 유무에 따라 prefill/decode 프로파일 분기)
-    profileHandler:
-      type: pd-profile-handler
-      parameters:
-        primaryPort: 8000 # Decode 파드 기본 포트
-        deciderPluginName: prefix-cache-decider # 캐시 히트율에 따라 P/D 분리 여부 결정
-
-    schedulingProfiles:
-      - name: prefill
-        plugins:
-          - pluginRef: prefill-filter
-          - pluginRef: precise-prefix-cache-scorer
-            weight: 3
-          - pluginRef: queue-scorer
-            weight: 1
-      - name: decode
-        plugins:
-          - pluginRef: decode-filter
-          - pluginRef: precise-prefix-cache-scorer
-            weight: 3
-          - pluginRef: kv-cache-utilization-scorer
-            weight: 2
+            name: hetero-vllm-pool-epp
+        
 
 ---
-apiVersion: v1
-kind: Service
-metadata:
-  name: llmd-epp-service
-  namespace: llm-serving
-spec:
-  selector:
-    app: llmd-epp
-  ports:
-    - name: grpc-ext-proc
-      protocol: TCP
-      port: 9002
-      targetPort: 9002
----
-# Connects Envoy Gateway Data Plane to llm-d EPP via ext_proc
-apiVersion: inference.networking.x-k8s.io/v1alpha2
+# Source: llm-d-router-gateway/templates/epp.yaml
+apiVersion: "inference.networking.k8s.io/v1"
 kind: InferencePool
 metadata:
   name: hetero-vllm-pool
   namespace: llm-serving
+  labels:
+    app.kubernetes.io/name: hetero-vllm-pool-epp
+    app.kubernetes.io/version: "v1.1.0"
 spec:
-  targetPortNumber: 8000
+  targetPorts:
+  - number: 8000
+  appProtocol: "http"
   selector:
     matchLabels:
-      app: vllm-worker # Matches both role=prefill & role=decode Pods
-  extensionRef:
-    name: llmd-epp-service
-    portNumber: 9002
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: Gateway
-metadata:
-  name: llm-inference-gw
-  namespace: llm-serving
-spec:
-  gatewayClassName: eg
-  listeners:
-    - name: http
-      protocol: HTTP
-      port: 80
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
-  name: llm-chat-route
-  namespace: llm-serving
-spec:
-  parentRefs:
-    - name: llm-inference-gw
-  rules:
-    - matches:
-        - path:
-            type: PathPrefix
-            value: /v1/chat/completions
-      backendRefs:
-        - group: inference.networking.x-k8s.io
-          kind: InferencePool
-          name: hetero-vllm-pool
+      app: "vllm-worker"
+  endpointPickerRef:
+    name: hetero-vllm-pool-epp
+    port:
+      number: 9002
+    failureMode: FailOpen

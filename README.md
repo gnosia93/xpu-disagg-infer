@@ -12,19 +12,43 @@ Modern LLM inference suffers from a fundamental hardware mismatch:
 * **Decode Phase & KV Cache (Memory-Bound):** Generating tokens sequentially and retaining multi-turn/agentic context rapidly exhausts expensive GPU HBM capacity while leaving GPU compute cores underutilized.
 
 ### Solution: `llm-d` + `vLLM` + Intel® Xeon® (AMX) & CXL Tiering
-Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`NixlConnector` / `LMCache`) for high-speed KV transfer, this architecture routes requests across heterogeneous compute pools:
+Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`NixlConnector`) for high-speed KV transfer, this architecture routes requests across heterogeneous compute pools:
 
-![](https://github.com/gnosia93/xpu-disagg-infer/blob/main/images/xpu-disagg-infer-arch.jpg)
+![Heterogeneous P/D disaggregation architecture](images/xpu-disagg-infer-arch.jpg)
 
 
 ## 🚀 Key Capabilities
 
 * **Accelerator-Agnostic Disaggregation:** Orchestrates heterogeneous hardware pools (GPU + Xeon CPU) under a unified Kubernetes `InferencePool` via `llm-d`.
-* **Zero-Waste KV Cache Offloading:** Offloads cold/warm KV cache blocks from HBM to high-capacity Xeon DDR5/MRDIMM and CXL memory tiers using `LMCache`, enabling massive context windows (128K–1M+ tokens) without purchasing additional GPUs.
+* **Zero-Waste KV Cache Offloading:** Offloads cold/warm KV cache blocks from HBM to high-capacity Xeon DDR5/MRDIMM and CXL memory tiers enabling massive context windows (128K–1M+ tokens) without purchasing additional GPUs. *Current implementation:* the Xeon decode pool holds its KV cache directly in DDR5/MRDIMM + CXL (`VLLM_CPU_KVCACHE_SPACE` + `numactl` interleave); vLLM's KV offload connectors (`OffloadingConnector`, LMCache) currently support only GPU/XPU platforms.
 * **Agentic AI & Tool-Use Optimization:** Leverages Xeon CPU cores and hardware-isolated sandboxes (Intel® TDX) for orchestration, MCP tool execution, and vector retrieval alongside LLM token generation.
 * **Reproducible TCO & Sustainability Benchmarking:** Built-in telemetry for tracking **TTFT**, **TPOT**, **Tokens/sec/Watt**, and **Cost per Million Tokens**.
 
 
+
+## 📁 Repository Layout
+
+```text
+├── configs/                     # vLLM Prefill/Decode configs (mounted as ConfigMaps)
+├── docker/Dockerfile.cpu-nixl   # vLLM CPU image + NIXL/UCX (required for Xeon decode KV transfer)
+├── manifests/
+│   ├── common/
+│   │   ├── values-pd.yaml       # llm-d Router v1.1.0 Helm values: EPP + P/D precise-prefix config + InferencePool
+│   │   ├── llmd-routing.yaml    # Generated `helm template` output of values-pd.yaml (raw-manifest alternative)
+│   │   └── gateway.yaml         # GatewayClass + Gateway + HTTPRoute
+│   ├── aws-eks/                 # EKS worker pools (EFA, p5 GPU + r8i.48xlarge Xeon 6) + NLB EnvoyProxy
+│   └── on-prem-ocp/             # Bare-metal/OCP worker pools (RoCEv2, Xeon 6 MRDIMM + CXL) + MetalLB EnvoyProxy
+├── benchmarks/tco_calculator.py # Inference economics / TCO model
+└── docs/                        # Deployment, llm-d, Envoy Gateway guides & glossary
+```
+
+**Quick start:** follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [Glossary](docs/glossary.md).
+
+> **Reference stack (verified 2026-12):** llm-d Router `v1.1.0`, vLLM `v0.35.0`, Envoy Gateway `v1.10.1` + Envoy AI Gateway `v1.3.0`, GAIE `InferencePool` `v1.6.2`.
+>
+> **Reference model:** `Qwen/Qwen3-30B-A3B-Instruct-2507` (sparse MoE, ~3B active parameters per token). It matches the *SLM / sparse MoE → Xeon Decode* row of the decision matrix below and is listed as supported on Xeon 6 by vLLM. Change `model` in `configs/` and `manifests/common/values-pd.yaml` together.
+>
+> **Experimental:** GPU-prefill → CPU-decode KV transfer over NIXL is an experimental vLLM path (`enforce_handshake_compat: false`); validate it on your hardware before benchmarking.
 
 ## 🛠️ Deployment Targets
 
@@ -33,7 +57,7 @@ This repository supports two reference deployment topologies:
 ### 1. Cloud Reference (AWS EKS)
 * **Orchestration:** Amazon EKS + AWS Gateway API + `llm-d`
 * **Prefill Pool:** `p5.48xlarge` / `g6e` (GPU) or `dl2q` (Gaudi)
-* **Decode Pool:** `r8i` / `r7i` / `c7i` (Intel® Xeon® with AMX enabled)
+* **Decode Pool:** `r8i` / `r8id` (Intel® Xeon® 6 with AMX); EFA requires `48xlarge` or larger
 * **Interconnect:** AWS EFA (`libfabric` / SRD) with `NixlConnector`
 
 ### 2. On-Premises / Sovereign AI Reference (OCP Standard)
@@ -46,7 +70,13 @@ This repository supports two reference deployment topologies:
 
 ## 📊 Benchmark & TCO Evaluation Matrix
 
-Use `/benchmarks/run_eval.py` to reproduce workload profiles across homogeneous (GPU-only) vs. heterogeneous (GPU Prefill + Xeon Decode/KV Offload) setups.
+Use [`benchmarks/tco_calculator.py`](benchmarks/tco_calculator.py) to model CapEx/OpEx, Tokens/sec/Watt, and Cost per 1M Tokens for homogeneous (GPU-only) vs. heterogeneous (GPU Prefill + Xeon Decode/KV Offload) setups. The built-in scenarios are **illustrative assumptions** — replace them with measured throughput and quoted hardware prices.
+
+```bash
+python3 benchmarks/tco_calculator.py --years 3 --kwh-cost 0.12 --util 0.75 --space-cost 150
+```
+
+> A workload benchmark runner (`benchmarks/run_eval.py`) for measuring TTFT / TPOT is planned; the *TBD* cells below will be filled from its results.
 
 | Metric | Target Workload | Homogeneous GPU Baseline | Heterogeneous (GPU + Xeon AMX/CXL) | Improvement / Delta |
 | :--- | :--- | :---: | :---: | :---: |

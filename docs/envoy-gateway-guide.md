@@ -14,10 +14,10 @@ While legacy Kubernetes `Ingress` controllers rely on vendor-specific annotation
 Envoy Gateway separates traffic management into two distinct planes:
 
 1. **Control Plane (`envoy-gateway` Deployment):**
-   * Watches Kubernetes Gateway API resources (`GatewayClass`, `Gateway`, `HTTPRoute`, `InferencePool`, `BackendTrafficPolicy`).
+   * Watches Kubernetes Gateway API resources (`GatewayClass`, `Gateway`, `HTTPRoute`, `BackendTrafficPolicy`); `InferencePool` backends are delegated to the Envoy AI Gateway extension server.
    * Translates these declarative YAML rules into Envoy's native configuration format and pushes them dynamically via the **xDS API**.
    * Runs as Active-Standby (Leader Election via K8s `Lease`) when scaled to 2+ replicas.
-2. **Data Plane (`envoy-<gateway-name>` Proxy Pods):**
+2. **Data Plane (Envoy Proxy Pods, created in the Gateway's own namespace with the `GatewayNamespace` deploy mode used here):**
    * The actual high-performance L7 proxy instances handling live client traffic.
    * Manages TLS termination, HTTP/2, gRPC, Server-Sent Events (SSE for LLM token streaming), rate limiting, and authentication.
    * **Stateless** and horizontally scalable via Horizontal Pod Autoscaler (HPA).
@@ -29,6 +29,8 @@ Envoy Gateway separates traffic management into two distinct planes:
 Standard Kubernetes `Service` (`kube-proxy`) or traditional L4/L7 load balancers operate on simple algorithms like Round-Robin or Least-Connections. This breaks modern LLM inference architectures where **KV Cache locality** determines latency (TTFT) and cost.
 
 Envoy Gateway solves this through **External Processing (`ext_proc`)**:
+
+> **Note:** Envoy Gateway itself only routes to an `InferencePool` through an extension server. That server is **Envoy AI Gateway**: install Envoy Gateway with the AI Gateway values plus the InferencePool addon (`extensionManager.backendResources` → `inference.networking.k8s.io/v1 InferencePool`), then the AI Gateway controller. See [deployment-guide.md](deployment-guide.md) Step 1. The llm-d EPP requires `ext_proc` body mode `FULL_DUPLEX_STREAMED`, which AI Gateway configures.
 
 ```text
 [ Client Request (POST /v1/chat/completions) ]
@@ -75,4 +77,4 @@ In AWS EKS deployments, **AWS Managed Load Balancers (ALB/NLB)** and **Envoy Gat
 
 * **Control Plane HA:** Set `replicas: 2` on the `envoy-gateway` deployment; Kubernetes `Lease` ensures automatic failover without disrupting active proxy traffic.
 * **Data Plane HA & Scaling:** Configure `EnvoyProxy` CRD with `replicas >= 2`, `PodAntiAffinity` across nodes/zones, and an HPA triggered by CPU/network throughput.
-* **Graceful Drain for Streaming:** Configure `drainTimeout` (e.g., `60s–300s`) on Envoy Proxy pods so ongoing long-generation LLM SSE streams finish cleanly during rolling updates.
+* **Graceful Drain for Streaming:** Configure `spec.shutdown.drainTimeout` (e.g., `60s–300s`) on the `EnvoyProxy` resource (set to `300s` in this repo) so ongoing long-generation LLM SSE streams finish cleanly during rolling updates.

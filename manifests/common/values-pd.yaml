@@ -1,30 +1,145 @@
-inferenceExtension:
-  image:
-    # llm-d 공식 스케줄러(EPP) 이미지 사용
-    name: llm-d-inference-scheduler
-    hub: ghcr.io/llm-d
-    tag: v0.7.1 # 사용 중인 GAIE 버전에 맞게 조정
-  pluginsConfigFile: "pd-config.yaml"
-  pluginsCustomConfig:
-    pd-config.yaml: |
-      apiVersion: inference.networking.x-k8s.io/v1alpha1
-      kind: EndpointPickerConfig
-      plugins:
-        - type: disagg-profile-handler
-        - type: prefill-filter
-          parameters:
-            labelKey: "role"
-            labelValue: "prefill"
-        - type: decode-filter
-          parameters:
-            labelKey: "role"
-            labelValue: "decode"
-        - type: prefix-cache-scorer
-      schedulingProfiles:
-        - name: prefill
-          plugins:
-            - pluginRef: prefill-filter
-            - pluginRef: prefix-cache-scorer
-        - name: decode
-          plugins:
-            - pluginRef: decode-filter
+# manifests/common/values-pd.yaml
+# Helm values for the llm-d Router Gateway-mode chart (EPP + tokenizer sidecar + InferencePool)
+# in heterogeneous P/D disaggregation mode with precise (KV-event based) prefix-cache routing.
+#
+#   helm upgrade --install hetero-vllm-pool oci://ghcr.io/llm-d/charts/llm-d-router-gateway \
+#     --version v1.1.0 -n llm-serving -f manifests/common/values-pd.yaml
+#
+# The release name `hetero-vllm-pool` becomes the InferencePool name referenced by
+# manifests/common/gateway.yaml, and the EPP Service `hetero-vllm-pool-epp`.
+# manifests/common/llmd-routing.yaml is the `helm template` rendering of this file — regenerate it
+# after editing (see the header of that file).
+#
+# Verified against llm-d-router v1.1.0 (chart + plugin sources). Legacy GAIE `inferencepool` chart keys
+# (`inferenceExtension.*`, top-level `inferencePool.*`) are rejected by this chart.
+router:
+  modelServers:
+    type: vllm
+    protocol: http
+    matchLabels:
+      app: vllm-worker # Matches both llm-d.ai/role=prefill & llm-d.ai/role=decode Pods
+    targetPorts:
+      - number: 8000 # Prefill: vLLM, Decode: llm-d disagg sidecar
+
+  inferencePool:
+    create: true
+    failureMode: "FailOpen"
+
+  # vLLM "render" sidecar in the EPP Pod: exact tokenization for precise-prefix-cache-producer
+  tokenizer:
+    enabled: true
+    modelName: "Qwen/Qwen3-30B-A3B-Instruct-2507" # Must match `model` in configs/vllm-*.yaml
+    image:
+      registry: docker.io
+      repository: vllm/vllm-openai-cpu
+      tag: v0.35.0 # Same vLLM version as the workers (tokenizer/chat template parity)
+    env:
+      - name: HF_TOKEN
+        valueFrom:
+          secretKeyRef:
+            name: hf-token
+            key: token
+
+  epp:
+    # The precise KV-block index lives in EPP memory; >1 replica runs active-passive (leader election).
+    replicas: 1
+    image:
+      registry: ghcr.io/llm-d
+      repository: llm-d-router-endpoint-picker
+      tag: v1.1.0
+      pullPolicy: IfNotPresent
+    env:
+      - name: HF_TOKEN
+        valueFrom:
+          secretKeyRef:
+            name: hf-token
+            key: token
+    pluginsConfigFile: "pd-precise.yaml"
+    pluginsCustomConfig:
+      pd-precise.yaml: |
+        apiVersion: llm-d.ai/v1
+        kind: EndpointPickerConfig
+        plugins:
+          # --- Data layer: engine metrics + per-Pod KV-event subscriptions ---
+          - type: metrics-data-source
+          - type: core-metrics-extractor
+          - type: endpoint-notification-source
+
+          # --- Exact tokenization via the vLLM render sidecar (localhost:8000 in the EPP Pod) ---
+          - type: token-producer
+            parameters:
+              modelName: "Qwen/Qwen3-30B-A3B-Instruct-2507"
+              vllm:
+                url: "http://localhost:8000"
+
+          # --- Precise prefix-cache index fed by vLLM KVEvents ---
+          # The EPP dials every discovered Pod on :5557 (vLLM binds tcp://*:5557, topic kv@<model>).
+          # Block size / hash seed are recomputed by the EPP and need not match the engine.
+          - type: precise-prefix-cache-producer
+            parameters:
+              tokenProcessorConfig:
+                blockSizeTokens: 16
+              speculativeIndexing: true
+              indexerConfig:
+                kvBlockIndexConfig:
+                  enableMetrics: true
+                # Tier weights use the defaults (gpu 1.0, cpu 0.8, storage/disk 0.6, ...).
+                # vLLM reports blocks of the Xeon CPU KV cache with medium "GPU" (its default block-pool
+                # medium), so prefill (HBM) and decode (DRAM/CXL) Pods are scored as the same "gpu" tier.
+              kvEventsConfig:
+                topicFilter: "kv@"
+                discoverPods: true
+                podDiscoveryConfig:
+                  socketPort: 5557
+
+          # --- Scorers / filters / picker ---
+          - type: prefix-cache-scorer
+            parameters:
+              prefixMatchInfoProducerName: precise-prefix-cache-producer
+          - type: queue-scorer
+          - type: kv-cache-utilization-scorer
+          - type: prefill-filter # Pods labeled llm-d.ai/role=prefill
+          - type: decode-filter  # Pods labeled llm-d.ai/role=decode
+          - type: max-score-picker
+
+          # --- P/D decision: run remote prefill on GPU only when >= 256 prompt tokens are uncached
+          #     on the chosen Xeon decode Pod; shorter suffixes are prefilled locally on the CPU.
+          - type: prefix-based-pd-decider
+            parameters:
+              nonCachedTokens: 256
+              # Read the PRECISE index (default would be the approximate producer)
+              prefixMatchInfoProducerName: precise-prefix-cache-producer
+          - type: disagg-profile-handler
+            parameters:
+              deciders:
+                prefill: prefix-based-pd-decider
+
+        dataLayer:
+          sources:
+            - pluginRef: metrics-data-source
+              extractors:
+                - pluginRef: core-metrics-extractor
+            - pluginRef: endpoint-notification-source
+              extractors:
+                - pluginRef: precise-prefix-cache-producer
+
+        schedulingProfiles:
+          - name: prefill
+            plugins:
+              - pluginRef: prefill-filter
+              - pluginRef: prefix-cache-scorer
+                weight: 3
+              - pluginRef: queue-scorer
+                weight: 1
+              - pluginRef: max-score-picker
+          - name: decode
+            plugins:
+              - pluginRef: decode-filter
+              - pluginRef: prefix-cache-scorer
+                weight: 3
+              - pluginRef: kv-cache-utilization-scorer
+                weight: 2
+              - pluginRef: max-score-picker
+
+provider:
+  name: none # Envoy Gateway (+ AI Gateway InferencePool addon) needs no provider-specific resources

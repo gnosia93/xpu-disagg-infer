@@ -38,7 +38,7 @@ def calculate_tco(
     facility_opex = cfg.it_power_kw * facility_space_cost_per_kw_month * total_months
     total_opex = electricity_opex + facility_opex
 
-    # 3. Total 3-Year TCO
+    # 3. Total TCO over the evaluation horizon
     total_tco = cfg.capex_usd + total_opex
 
     # 4. Token Generation & Efficiency Metrics
@@ -47,7 +47,10 @@ def calculate_tco(
     total_million_tokens = total_tokens_generated / 1_000_000
 
     cost_per_million_tokens = total_tco / total_million_tokens if total_million_tokens > 0 else 0.0
-    tokens_per_sec_per_watt = cfg.throughput_tokens_per_sec / (total_facility_power_kw * 1000)
+    # Peak efficiency at the facility meter (IT power x PUE)
+    tokens_per_sec_per_watt = (
+        cfg.throughput_tokens_per_sec / (total_facility_power_kw * 1000) if total_facility_power_kw > 0 else 0.0
+    )
 
     return {
         "name": cfg.name,
@@ -79,9 +82,9 @@ def print_comparison(baseline: dict, heterogeneous: dict, years: int):
     print(f"{'Initial CapEx ($)':<34} | ${baseline['capex_usd']:>17,.0f} | ${heterogeneous['capex_usd']:>17,.0f}")
     print(f"{f'{years}-Yr OpEx (Power + Space) ($)':<34} | ${baseline['opex_usd']:>17,.0f} | ${heterogeneous['opex_usd']:>17,.0f}")
     print(f"{f'Total {years}-Year TCO ($)':<34} | ${baseline['total_tco_usd']:>17,.0f} | ${heterogeneous['total_tco_usd']:>17,.0f}")
-    print(f"{'Total Facility Power (kW w/ PUE)':<34} | {baseline['facility_power_kw']:>17.1f} | {heterogeneous['facility_power_kw']:>17.1f}")
-    print(f"{'Peak Throughput (Tokens/sec)':<34} | {baseline['throughput_tps']:>17,.0f} | {heterogeneous['throughput_tps']:>17,.0f}")
-    print(f"{'Efficiency (Tokens/sec/Watt)':<34} | {baseline['tokens_per_sec_per_watt']:>17.4f} | {heterogeneous['tokens_per_sec_per_watt']:>17.4f}")
+    print(f"{'Total Facility Power (kW w/ PUE)':<34} | {baseline['facility_power_kw']:>18.1f} | {heterogeneous['facility_power_kw']:>18.1f}")
+    print(f"{'Peak Throughput (Tokens/sec)':<34} | {baseline['throughput_tps']:>18,.0f} | {heterogeneous['throughput_tps']:>18,.0f}")
+    print(f"{'Efficiency (Tokens/sec/Watt)':<34} | {baseline['tokens_per_sec_per_watt']:>18.4f} | {heterogeneous['tokens_per_sec_per_watt']:>18.4f}")
     print(f"{'Cost per 1M Tokens ($)':<34} | ${baseline['cost_per_1m_tokens']:>17.4f} | ${heterogeneous['cost_per_1m_tokens']:>17.4f}")
     print(f"{'=' * 78}")
     print(" KEY OUTCOMES:")
@@ -96,7 +99,20 @@ def main():
     parser.add_argument("--years", type=int, default=3, help="TCO evaluation horizon in years (default: 3)")
     parser.add_argument("--kwh-cost", type=float, default=0.12, help="Electricity cost in $/kWh (default: 0.12)")
     parser.add_argument("--util", type=float, default=0.75, help="Average cluster utilization (default: 0.75)")
+    parser.add_argument(
+        "--space-cost", type=float, default=150.0, help="Facility/colocation cost in $/kW/month (default: 150)"
+    )
     args = parser.parse_args()
+
+    if args.years <= 0:
+        parser.error("--years must be > 0")
+    if not 0.0 < args.util <= 1.0:
+        parser.error("--util must be in (0, 1]")
+    if args.kwh_cost < 0 or args.space_cost < 0:
+        parser.error("--kwh-cost and --space-cost must be >= 0")
+
+    # NOTE: The scenarios below are ILLUSTRATIVE ASSUMPTIONS, not measured results.
+    #       Replace CapEx, power and throughput with your own quotes / benchmark data.
 
     # Scenario 1: Homogeneous GPU Cluster (4x 8-GPU Nodes = 32 GPUs)
     # High CapEx & High Power draw due to over-provisioning GPUs for HBM KV cache capacity
@@ -121,8 +137,18 @@ def main():
         utilization_rate=args.util,
     )
 
-    res_base = calculate_tco(gpu_baseline, years=args.years, electricity_cost_per_kwh=args.kwh_cost)
-    res_hetero = calculate_tco(hetero_cluster, years=args.years, electricity_cost_per_kwh=args.kwh_cost)
+    res_base = calculate_tco(
+        gpu_baseline,
+        years=args.years,
+        electricity_cost_per_kwh=args.kwh_cost,
+        facility_space_cost_per_kw_month=args.space_cost,
+    )
+    res_hetero = calculate_tco(
+        hetero_cluster,
+        years=args.years,
+        electricity_cost_per_kwh=args.kwh_cost,
+        facility_space_cost_per_kw_month=args.space_cost,
+    )
 
     print_comparison(res_base, res_hetero, years=args.years)
 

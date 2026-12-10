@@ -16,7 +16,7 @@ A concise technical reference covering the memory hierarchy, silicon interconnec
 
 ### HBM (High Bandwidth Memory)
 * **What it is:** 3D-stacked DRAM placed directly on the same silicon interposer as a GPU or AI accelerator (e.g., HBM3/HBM3e on NVIDIA H100/H200 or Intel® Gaudi® 3).
-* **Trade-off:** Delivers extreme bandwidth (3–5+ TB/s) essential for compute-heavy **Prefill** operations, but suffers from strict capacity limits (80GB–141GB per chip) and high manufacturing cost. Over-provisioning GPUs just to gain more HBM for KV cache storage severely degrades TCO.
+* **Trade-off:** Delivers extreme bandwidth (3–8 TB/s) essential for memory-bandwidth-bound **Decode** on large dense models (Prefill is compute-bound and depends mainly on FLOPS), but suffers from strict capacity limits (80GB–192GB per chip) and high manufacturing cost. Over-provisioning GPUs just to gain more HBM for KV cache storage severely degrades TCO.
 
 ### CXL (Compute Express Link)
 * **What it is:** An open industry-standard interconnect built on top of the **PCIe physical layer** (PCIe Gen5/Gen6) that maintains **cache coherency** between the host CPU, accelerators, and external memory devices (`CXL.mem`, `CXL.cache`, `CXL.io`).

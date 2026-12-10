@@ -1,0 +1,51 @@
+# manifests/common/gateway.yaml
+# Envoy Gateway entry point (Shared by On-Prem & AWS EKS; required for both EPP install paths)
+#
+# The environment-specific EnvoyProxy `llm-gateway-proxy` (AWS NLB / MetalLB) is defined in
+# manifests/<env>/vllm-disagg-pools.yaml and attached via spec.infrastructure.parametersRef.
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: eg
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: llm-inference-gw
+  namespace: llm-serving
+spec:
+  gatewayClassName: eg
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: llm-gateway-proxy
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: llm-chat-route
+  namespace: llm-serving
+spec:
+  parentRefs:
+    - name: llm-inference-gw
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/chat/completions
+        - path:
+            type: PathPrefix
+            value: /v1/completions
+      backendRefs:
+        - group: inference.networking.k8s.io
+          kind: InferencePool
+          name: hetero-vllm-pool
+      timeouts:
+        request: 600s # Long-context prefill + streaming decode can exceed the 15s default

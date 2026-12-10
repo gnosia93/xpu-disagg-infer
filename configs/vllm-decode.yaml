@@ -1,27 +1,35 @@
 # configs/vllm-decode.yaml
-# Memory-bound Decode & KV Offload Worker (Intel Xeon 6 / 4th Gen+ w/ AMX)
-model: "meta-llama/Llama-3.3-70B-Instruct"
-device: "cpu"
-dtype: "bfloat16" # Enables Intel AMX (amx_bf16 / amx_int8) matrix acceleration
+# Memory-bound Decode Worker (Intel Xeon 6 / 4th Gen+ w/ AMX)
+# Image: vllm-openai-cpu-nixl:v0.35.0 — vllm/vllm-openai-cpu:v0.35.0 + NIXL/UCX built from source
+# (the stock CPU image does NOT ship NIXL; see docker/Dockerfile.cpu-nixl).
+#
+# Notes (verified against vLLM v0.35.0 sources):
+# - The CPU platform is auto-detected; there is no `--device` flag anymore.
+# - KV cache lives directly in host DRAM / MRDIMM (+ CXL via numactl interleave), sized by
+#   VLLM_CPU_KVCACHE_SPACE in the manifests. That IS the large-capacity KV tier on Xeon.
+#   LMCache in-process (LMCacheConnectorV1) was removed from LMCache >= 0.5.7 and vLLM's native
+#   OffloadingConnector supports CUDA/ROCm/XPU only, so no extra offload connector is used here.
+# - `--port 8200` is set in the manifests (the llm-d disagg sidecar listens on 8000).
+model: "Qwen/Qwen3-30B-A3B-Instruct-2507"   # Must match the Prefill worker and the EPP config
+dtype: "bfloat16"              # Enables Intel AMX (amx_bf16) matrix acceleration
 max-model-len: 65536
+enable-prefix-caching: true
+block-size: 128                # CPU attention: multiple of 32 (default 128). Keep equal to the Prefill worker.
 
-# 1. Disaggregated Decode Consumer + Multi-Tier KV Offload (LMCache -> CXL / Local NVMe)
 kv-transfer-config:
-  kv_connector: "MultiConnector"
-  kv_role: "kv_consumer"
+  kv_connector: "NixlConnector"
+  kv_role: "kv_both"
+  kv_buffer_device: "cpu"      # Only option on the CPU platform (KV registered directly from DRAM)
   kv_connector_extra_config:
-    connectors:
-      - kv_connector: "NixlConnector"
-        kv_role: "kv_consumer"
-        kv_buffer_device: "cpu"
-      - kv_connector: "LMCacheConnectorV1"
-        kv_role: "kv_both"
-        lmcache_config_file: "/etc/vllm/lmcache-tiering.yaml"
+    backends: ["UCX"]
+    enforce_handshake_compat: false # [Experimental] heterogeneous GPU prefill -> CPU decode
 
-# 2. ZMQ Publisher for llm-d KV-Cache Aware Routing
+# KVEvents (see vllm-prefill.yaml). Blocks in the CPU KV cache are reported with medium "GPU"
+# (vLLM's default block-pool medium), which the EPP scores as tier "gpu".
 kv-events-config:
   enable_kv_cache_events: true
   publisher: "zmq"
-  endpoint: "tcp://*:5557"        # Publishes cached prefix blocks in DDR5/MRDIMM/CXL to llm-d EPP
+  endpoint: "tcp://*:5557"
   replay_endpoint: "tcp://*:5558"
   buffer_steps: 10000
+  topic: "kv@Qwen/Qwen3-30B-A3B-Instruct-2507"

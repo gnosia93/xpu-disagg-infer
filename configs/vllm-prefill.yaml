@@ -1,25 +1,38 @@
 # configs/vllm-prefill.yaml
-# Compute-bound Prefill Worker (NVIDIA GPU / Intel Gaudi 3)
-model: "meta-llama/Llama-3.3-70B-Instruct"
+# Compute-bound Prefill Worker (NVIDIA GPU) — vllm/vllm-openai:v0.35.0
+# Verified against vLLM v0.35.0 sources (2026-12). P and D MUST run the same vLLM version:
+# the NIXL handshake hash includes the vLLM version.
+#
+# Reference model: Qwen3-30B-A3B (sparse MoE, ~3B active params/token). It is listed as supported on
+# Xeon 6 in vLLM's CPU model table and fits the "SLM / sparse MoE -> Xeon Decode" row of the README.
+# Change `model` here, in vllm-decode.yaml and in manifests/common/values-pd.yaml together.
+model: "Qwen/Qwen3-30B-A3B-Instruct-2507"
 dtype: "bfloat16"
-tensor-parallel-size: 4
-gpu-memory-utilization: 0.90
+tensor-parallel-size: 1        # ~61 GB BF16 weights fit one 80 GB H100; scale out with replicas
+gpu-memory-utilization: 0.92
 max-model-len: 65536
 enable-chunked-prefill: true
+enable-prefix-caching: true    # Default in vLLM; required for KVEvents
+block-size: 128                # Same as the CPU decode worker (CPU attention needs a multiple of 32, default 128)
 
-# 1. Disaggregated Prefill Producer (RDMA via NIXL)
+# Disaggregated Prefill (KV source) via NIXL. NixlConnector is symmetric (kv_both);
+# the llm-d disagg sidecar on the Decode Pod drives the P->D flow per request.
 kv-transfer-config:
   kv_connector: "NixlConnector"
-  kv_role: "kv_producer"
+  kv_role: "kv_both"
   kv_buffer_device: "cuda"
-  kv_parallel_size: 4
   kv_connector_extra_config:
-    backends: ["UCX"] # RoCEv2 on-prem or AWS EFA (libfabric) on EKS
+    backends: ["UCX"]               # Must match the decode side (the CPU NIXL build ships UCX only)
+    enforce_handshake_compat: false # [Experimental] GPU(FLASH_ATTN) -> CPU(CPU_ATTN) heterogeneous P/D:
+                                    # the attention backend is part of the handshake hash and differs
 
-# 2. ZMQ Publisher for llm-d KV-Cache Aware Routing
+# KVEvents for llm-d precise prefix-cache routing.
+# vLLM BINDS tcp://*:5557 (endpoint contains '*'); the EPP discovers each Pod and dials it.
+# With per-Pod subscriptions the topic only needs the model name.
 kv-events-config:
   enable_kv_cache_events: true
   publisher: "zmq"
-  endpoint: "tcp://*:5557"        # Publishes BlockStored / BlockRemoved events to llm-d EPP
-  replay_endpoint: "tcp://*:5558" # Replay socket for EPP recovery on failover
+  endpoint: "tcp://*:5557"
+  replay_endpoint: "tcp://*:5558"
   buffer_steps: 10000
+  topic: "kv@Qwen/Qwen3-30B-A3B-Instruct-2507"

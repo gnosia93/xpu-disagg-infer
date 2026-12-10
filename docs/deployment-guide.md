@@ -39,8 +39,9 @@ kubectl wait --timeout=5m -n envoy-gateway-system \
 ```bash
 export GAIE_VERSION=v1.5.0
 
-kubectl apply -f https://github.com{GAIE_VERSION}/manifests.yaml
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/${GAIE_VERSION}/manifests.yaml
 ```
+
 
 ---
 

@@ -1,0 +1,144 @@
+# manifests/common/llmd-routing.yaml
+# Common KV-Cache Aware & Disaggregated P/D Routing Layer (Shared by On-Prem & AWS EKS)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llmd-epp
+  namespace: llm-serving
+  labels:
+    app: llmd-epp
+spec:
+  replicas: 2 # HA Active-Standby / Multi-replica with KVEvents sync
+  selector:
+    matchLabels:
+      app: llmd-epp
+  template:
+    metadata:
+      labels:
+        app: llmd-epp
+    spec:
+      containers:
+        - name: epp
+          image: ghcr.io/llm-d/llm-d-inference-scheduler:latest
+          args:
+            - "--pool-name=hetero-vllm-pool"
+            - "--pool-namespace=llm-serving"
+            - "--grpc-port=9002"
+            - "--grpc-health-port=9003"
+            - "--config-file=/etc/llmd/epp-pd-config.yaml"
+          ports:
+            - name: grpc
+              containerPort: 9002
+            - name: grpc-health
+              containerPort: 9003
+            - name: metrics
+              containerPort: 9090
+          volumeMounts:
+            - name: epp-config
+              mountPath: /etc/llmd
+      volumes:
+        - name: epp-config
+          configMap:
+            name: llmd-epp-config
+---
+# EPP Disaggregated Prefill/Decode & KV-Cache Scoring Policy
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmd-epp-config
+  namespace: llm-serving
+data:
+  epp-pd-config.yaml: |
+    apiVersion: inference.networking.x-k8s.io/v1alpha1
+    kind: EndpointPickerConfig
+    plugins:
+      - type: prefill-header-handler
+      - type: prefix-cache-scorer
+        parameters:
+          hashBlockSize: 16
+          maxPrefixBlocksToMatch: 256
+          lruCapacityPerServer: 31250
+      - type: queue-scorer
+      - type: kv-cache-utilization-scorer
+      - type: prefill-filter
+        parameters:
+          labelSelector:
+            role: prefill # Routes compute-bound Prefill to GPU / Gaudi pool
+      - type: decode-filter
+        parameters:
+          labelSelector:
+            role: decode  # Routes memory-bound Decode to Intel Xeon AMX/CXL pool
+    schedulingProfiles:
+      - name: prefill
+        plugins:
+          - pluginRef: prefill-filter
+          - pluginRef: prefix-cache-scorer
+            weight: 3
+          - pluginRef: queue-scorer
+            weight: 1
+      - name: decode
+        plugins:
+          - pluginRef: decode-filter
+          - pluginRef: prefix-cache-scorer
+            weight: 3
+          - pluginRef: kv-cache-utilization-scorer
+            weight: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: llmd-epp-service
+  namespace: llm-serving
+spec:
+  selector:
+    app: llmd-epp
+  ports:
+    - name: grpc-ext-proc
+      protocol: TCP
+      port: 9002
+      targetPort: 9002
+---
+# Connects Envoy Gateway Data Plane to llm-d EPP via ext_proc
+apiVersion: inference.networking.x-k8s.io/v1alpha2
+kind: InferencePool
+metadata:
+  name: hetero-vllm-pool
+  namespace: llm-serving
+spec:
+  targetPortNumber: 8000
+  selector:
+    matchLabels:
+      app: vllm-worker # Matches both role=prefill & role=decode Pods
+  extensionRef:
+    name: llmd-epp-service
+    portNumber: 9002
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: llm-inference-gw
+  namespace: llm-serving
+spec:
+  gatewayClassName: eg
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: llm-chat-route
+  namespace: llm-serving
+spec:
+  parentRefs:
+    - name: llm-inference-gw
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/chat/completions
+      backendRefs:
+        - group: inference.networking.x-k8s.io
+          kind: InferencePool
+          name: hetero-vllm-pool

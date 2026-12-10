@@ -1,5 +1,7 @@
 # xpu-disagg-infer
 
+W.I.P 
+
 A reference architecture and reproducible benchmark suite for **Heterogeneous Prefill/Decode Disaggregation** on Kubernetes. This project demonstrates how to decouple compute-bound **Prefill** workloads (on GPUs/Accelerators) from memory-bandwidth-bound **Decode & Long-Context KV Cache** workloads (on Intel® Xeon® processors with AMX and high-capacity DDR5/MRDIMM/CXL memory) to optimize **Inference Economics (TCO, Cost per Million Tokens, and Tokens/sec/Watt)**.
 
 

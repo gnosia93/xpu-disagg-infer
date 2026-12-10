@@ -73,6 +73,34 @@ Use `/benchmarks/run_eval.py` to reproduce workload profiles across homogeneous 
 ```
 
 
+
+## Workload-Driven Hardware Mapping: When to Use GPU vs. Intel® Xeon® for Decode
+
+In standard `llm-d` deployments, both Prefill and Decode typically run on GPUs or dedicated AI accelerators (such as Intel® Gaudi® 3) because High Bandwidth Memory (HBM3/HBM3e) delivers **3–8 TB/s** of bandwidth—essential for ultra-low Time-Per-Output-Token (TPOT) on massive dense models.
+
+However, over-provisioning HBM-heavy accelerators for every workload leads to severe **TCO and power-budget inefficiencies**. Instead of a one-size-fits-all GPU topology, this architecture applies **workload-driven hardware placement** based on model size, context length, and SLA requirements:
+
+### Decision Matrix: Decode & KV Cache Placement
+
+| Workload Profile | Optimal Decode / KV Tier | Architectural Rationale & TCO Impact |
+| :--- | :--- | :--- |
+| **Frontier Dense Models (`70B–400B+`) with Strict Low-Latency SLAs** | **GPU / Intel® Gaudi® 3** (Decode) + **Xeon CXL/DDR5** (Cold KV Offload) | Large dense models require multi-TB/s HBM bandwidth during Decode to maintain fast TPOT (`< 20–30 ms/token`). GPUs handle active Decode, while **Xeon + CXL memory pooling** acts as a multi-TB Tier-1/Tier-2 KV cache store via `LMCache`, preventing GPU over-provisioning solely for HBM capacity. |
+| **Long-Context RAG & Multi-Turn Sessions (`128K–1M+` Tokens)** | **GPU / Gaudi® 3** (Prefill) + **Intel® Xeon® (MRDIMM + CXL)** (Shared KV Pool) | In long-context workflows, KV cache footprint grows linearly with sequence length and quickly exhausts HBM. Offloading warm/cold prefix blocks to CXL-attached memory enables `llm-d` to achieve high cache hit rates across thousands of concurrent sessions at a fraction of HBM cost. |
+| **Small Language Models (`SLMs: 7B–32B`) & Sparse MoE Models** | **Intel® Xeon® 6 (AMX + MRDIMM)** (Full Decode Execution) | SLMs and Mixture-of-Experts (MoE) models activate a much smaller parameter footprint per token, fitting comfortably within **MRDIMM (`8,800 MT/s`, ~850 GB/s per socket)** bandwidth limits. Running Decode directly on Xeon AMX eliminates GPU dependency and maximizes **Tokens/sec/Watt** and **Cost per 1M Tokens**. |
+| **Agentic AI Orchestration, Tool Use (MCP) & Sandboxes** | **Intel® Xeon® (AMX + Intel® TDX)** | Agentic pipelines spend significant cycles on non-GEMM tasks—JSON parsing, sandboxed code execution, vector DB retrieval, and routing calls. Consolidating lightweight agentic inference alongside tool execution on Xeon eliminates PCIe/network round-trips and provides hardware-level isolation via **Intel® TDX**. |
+
+### Key Takeaway for Capacity Planning
+* **Do not** force massive `70B+` dense models onto CPU-only Decode when strict single-stream TPOT SLAs apply.
+* **Do** leverage `llm-d` to decouple **capacity-bound KV storage** and **bandwidth-feasible SLM/MoE/Agentic Decode** onto **Intel® Xeon® (AMX + MRDIMM + CXL)**, reserving expensive HBM accelerators strictly for compute-bound Prefill and heavy dense Decode.
+
+
+
+
+
+
+
+
+
 ## 🚦 Quick Start (Prerequisites)
 
 1. **Hardware / Instance Requirements:**

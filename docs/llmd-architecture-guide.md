@@ -52,3 +52,5 @@ While `vLLM` excels at maximizing single-node inference throughput, scaling LLM 
 | **Accelerator-Agnostic Adoption** | Unlike proprietary orchestrators (e.g., NVIDIA Dynamo) that lock customers into a single vendor stack, `llm-d` schedules across **heterogeneous pools**—allowing Intel® Xeon® decode nodes to seamlessly pair with existing NVIDIA GPU prefill clusters or Intel® Gaudi® 3 accelerators. |
 | **Unlocking CXL & MRDIMM Economics** | By retaining warm/cold KV caches in multi-terabyte **Xeon DDR5/MRDIMM + CXL memory tiers**, `llm-d`'s prefix-aware router turns system RAM into a massive distributed KV cache pool—dramatically increasing cache hit rates for long-context RAG and multi-turn Agentic AI. |
 | **Hybrid Cloud Portability** | The exact same `llm-d` EPP and `InferencePool` manifests run identically across **Amazon EKS** and **On-Premises Sovereign AI** clusters, abstracting underlying RDMA (`EFA` vs. `RoCEv2`) and memory (`NVMe` vs. `CXL`) differences. |
+
+![](https://github.com/gnosia93/xpu-disagg-infer/blob/main/images/cpu-bus-arch.jpg)

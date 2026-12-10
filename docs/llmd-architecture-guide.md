@@ -20,29 +20,7 @@ While `vLLM` excels at maximizing single-node inference throughput, scaling LLM 
 
 `llm-d` decouples cluster-level routing intelligence from engine-level execution:
 
-```text
-                        [ Client / Agentic AI Application ]
-                                         │
-                                         ▼
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                       Kubernetes Cluster (EKS / OpenShift)                      │
-│                                                                                 │
-│  ┌───────────────────────────────────┐      ┌────────────────────────────────┐  │
-│  │    Envoy Gateway (Data Plane)     │      │    llm-d EPP (Control Plane)   │  │
-│  │  • Terminates HTTP/TLS & Streams  │─────►│  • In-Memory KV Prefix Index   │  │
-│  │  • Invokes gRPC ext_proc filter   │◄─────│  • 2-Stage P/D Node Pairing    │  │
-│  └─────────────────┬─────────────────┘      └───────────────▲────────────────┘  │
-│                    │ (Injects x-prefiller-host-port header) │ (ZMQ KVEvents)    │
-│      ┌─────────────┴─────────────┐                          │                   │
-│      ▼ (Side-channel Prefill)    ▼ (Primary Stream)         │                   │
-│  ┌───────────────────────┐   ┌───────────────────────────┐  │                   │
-│  │  vLLM Prefill Worker  │   │    vLLM Decode Worker     │──┘                   │
-│  │  (GPU / Gaudi 3)      │   │  (Intel® Xeon® AMX + CXL) │                      │
-│  └───────────┬───────────┘   └─────────────▲─────────────┘                      │
-│              │     RDMA KV Cache Transfer  │                                    │
-│              └───────► (EFA / RoCEv2) ─────┘                                    │
-└─────────────────────────────────────────────────────────────────────────────────┘
-```
+![](https://github.com/gnosia93/xpu-disagg-infer/blob/main/images/llm-d-envoy-arch.jpg)
 
 ### 1) Endpoint Picker (`EPP` — The Routing Brain)
 * Integrates with **Envoy Gateway** via the gRPC External Processing (`ext_proc`) filter.

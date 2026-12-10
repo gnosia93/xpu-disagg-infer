@@ -1,6 +1,6 @@
 # terraform/eks: EKS Cluster for xpu-disagg-infer
 
-Creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the GPU and EFA device plugins.
+Creates the Amazon EKS cluster that `manifests/aws-eks/` expects, including the GPU and EFA device plugins. An equivalent AWS CDK (TypeScript) version is in [`cdk/eks`](../../cdk/eks/README.md); use one or the other.
 
 > **Verified (2026-12):** `terraform validate` passes, and `terraform test` with mock providers plans both variants (CPU decode and GPU decode). It has **not been applied** to a real AWS account. Versions: Terraform ≥ 1.5.7, AWS provider 6.x, Helm provider 3.x, `terraform-aws-modules/eks` 21.30, `vpc` 6.9, `eks-pod-identity` 2.12.
 

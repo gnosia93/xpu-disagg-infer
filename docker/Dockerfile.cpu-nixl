@@ -1,37 +1,82 @@
 # docker/Dockerfile.cpu-nixl
-# vLLM CPU image + NIXL (UCX backend) for the Xeon Decode workers.
+# vLLM CPU image + NIXL with BOTH transport plugins for the Xeon Decode workers:
+#   - UCX        (on-prem RoCEv2 / InfiniBand)        -> configs/vllm-decode.yaml default
+#   - LIBFABRIC  (AWS EFA, via the AWS EFA installer)  -> see docs/nixl-libfabric-efa-guide.md
 #
-# The stock vllm/vllm-openai-cpu image does not install NIXL, so NixlConnector fails on it.
-# vLLM's docs (docs/features/nixl_connector_usage.md) instruct non-CUDA platforms to build
-# NIXL + UCX from source with tools/install_nixl_from_source_ubuntu.py — this image does exactly that.
+# Why: the stock vllm/vllm-openai-cpu image does not install NIXL at all, so NixlConnector fails on it.
+# The GPU image vllm/vllm-openai already ships NIXL + the LIBFABRIC plugin + AWS EFA userspace
+# (release builds use INSTALL_KV_CONNECTORS=true), so only the CPU side needs this image.
 #
 # Build & push (x86_64 Xeon nodes):
 #   docker build --platform linux/amd64 -f docker/Dockerfile.cpu-nixl \
 #     -t <your-registry>/vllm-openai-cpu-nixl:v0.35.0 .
 #   docker push <your-registry>/vllm-openai-cpu-nixl:v0.35.0
-# Then set the decode image in manifests/*/vllm-disagg-pools.yaml.
 #
-# Keep VLLM_VERSION identical to the GPU prefill image (NIXL handshake checks the vLLM version) and
-# NIXL_VERSION identical to the GPU image's pin (vLLM requirements/kv_connectors.txt: nixl == 1.5.2).
+# Version pins (verified 2026-12):
+#   VLLM_VERSION          must equal the GPU prefill image (the NIXL handshake checks the vLLM version)
+#   NIXL_VERSION          git tag of the nixl pin in the GPU image (vLLM requirements/kv_connectors.txt: nixl == 1.5.2)
+#   EFA_INSTALLER_VERSION same EFA userspace as the vLLM v0.35.0 GPU image (docker/Dockerfile)
+#   UCX_REF               same UCX branch as vLLM's tools/install_nixl_from_source_ubuntu.py
 ARG VLLM_VERSION=v0.35.0
 FROM vllm/vllm-openai-cpu:${VLLM_VERSION}
 
-ARG VLLM_VERSION
-ARG NIXL_VERSION=1.5.2
+ARG NIXL_VERSION=v1.5.2
+ARG UCX_REF=v1.19.x
+ARG EFA_INSTALLER_VERSION=1.51.0
+ARG EFA_INSTALLER_SHA256=83993044fa4df3dc2f8b5c2f7051d61b9689441be023a2c92ea51d3f53f2465c
 
 USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+# 1. Build tools + hwloc/numa (required by the NIXL LIBFABRIC plugin's topology-aware rail selection)
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl ca-certificates \
+ && apt-get install -y --no-install-recommends \
+      build-essential git curl ca-certificates pkg-config autoconf automake libtool \
+      cmake ninja-build libnuma-dev libhwloc-dev \
  && rm -rf /var/lib/apt/lists/*
 
-# The script installs its own build deps (apt) when run as root, builds UCX (+verbs) and NIXL,
-# and pip-installs the NIXL wheel into the image's venv (/opt/venv).
-RUN curl -fsSL -o /tmp/install_nixl_from_source_ubuntu.py \
-      "https://raw.githubusercontent.com/vllm-project/vllm/${VLLM_VERSION}/tools/install_nixl_from_source_ubuntu.py" \
- && NIXL_VERSION=${NIXL_VERSION} python3 /tmp/install_nixl_from_source_ubuntu.py \
- && python3 -c "import nixl; print('nixl OK')" \
- && rm -rf /tmp/install_nixl_from_source_ubuntu.py /tmp/ucx_source /tmp/nixl_source /tmp/wheels_cache /root/.cache
-# NOTE: /tmp/ucx_install is intentionally kept — UCX dlopen()s its transport modules (lib/ucx/*.so)
-#       from its install prefix at runtime; removing it can silently drop RDMA transports.
+# 2. AWS EFA userspace: libfabric (/opt/amazon/efa) + rdma-core (libibverbs/libefa). No kernel module,
+#    MPI or NCCL plugin in a CPU container; the EFA kernel driver comes from the EKS node AMI.
+RUN set -eux; \
+    curl -fsSL --retry 3 -o /tmp/efa.tar.gz \
+      "https://efa-installer.amazonaws.com/aws-efa-installer-${EFA_INSTALLER_VERSION}.tar.gz"; \
+    echo "${EFA_INSTALLER_SHA256}  /tmp/efa.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/efa.tar.gz -C /tmp; \
+    apt-get update; \
+    cd /tmp/aws-efa-installer && ./efa_installer.sh -y --skip-kmod --skip-limit-conf --no-verify --skip-mpi --skip-plugin; \
+    /opt/amazon/efa/bin/fi_info --version; \
+    /opt/amazon/efa/bin/fi_info -l | grep -q '^efa:'; \
+    rm -rf /tmp/efa.tar.gz /tmp/aws-efa-installer /var/lib/apt/lists/*
+
+# 3. UCX (verbs) -> /opt/ucx
+RUN set -eux; \
+    git clone --depth 1 --branch ${UCX_REF} https://github.com/openucx/ucx.git /tmp/ucx; \
+    cd /tmp/ucx && ./autogen.sh; \
+    ./configure --prefix=/opt/ucx --enable-shared --disable-static --disable-doxygen-doc \
+      --enable-optimizations --enable-cma --enable-devel-headers --with-verbs --enable-mt --with-ze=no; \
+    make -j"$(nproc)" && make install; \
+    rm -rf /tmp/ucx
+
+ENV LD_LIBRARY_PATH=/opt/ucx/lib:/opt/amazon/efa/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
+
+# 4. NIXL backend wheel (built as `nixl-cu12` without CUDA) with UCX + LIBFABRIC plugins,
+#    installed into the image venv (/opt/venv).
+#    --no-deps keeps the image's CPU torch (NIXL's runtime torch dependency would pull a CUDA build).
+RUN set -eux; \
+    git clone --depth 1 --branch ${NIXL_VERSION} https://github.com/ai-dynamo/nixl.git /tmp/nixl; \
+    cd /tmp/nixl; \
+    python3 -m pip wheel . --no-deps --wheel-dir /tmp/nixl-wheel \
+      -Csetup-args=-Ducx_path=/opt/ucx \
+      -Csetup-args=-Dlibfabric_path=/opt/amazon/efa; \
+    python3 -m pip install --no-deps /tmp/nixl-wheel/nixl*.whl; \
+    # Meta package `nixl` (pure Python): maps `nixl._api` (what vLLM imports) to the installed backend.
+    # A CPU-only source build installs the backend as `nixl_cu12`; the meta package falls back to it.
+    python3 -m pip install --no-deps "nixl==${NIXL_VERSION#v}"; \
+    rm -rf /tmp/nixl /tmp/nixl-wheel /root/.cache
+
+# 5. Fail the build unless both transport plugins load
+RUN python3 -c "from nixl._api import nixl_agent, nixl_agent_config; \
+p = nixl_agent('build-probe', nixl_agent_config(backends=[])).get_plugin_list(); print('NIXL plugins:', p); \
+assert 'UCX' in p and 'LIBFABRIC' in p, p"
 
 ENTRYPOINT ["vllm", "serve"]

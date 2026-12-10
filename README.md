@@ -30,7 +30,7 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 
 ```text
 ├── configs/                     # vLLM Prefill/Decode configs (mounted as ConfigMaps)
-├── docker/Dockerfile.cpu-nixl   # vLLM CPU image + NIXL/UCX (required for Xeon decode KV transfer)
+├── docker/Dockerfile.cpu-nixl   # vLLM CPU image + NIXL (UCX + LIBFABRIC/EFA), required for Xeon decode KV transfer
 ├── manifests/
 │   ├── common/
 │   │   ├── values-pd.yaml       # llm-d Router v1.1.0 Helm values: EPP + P/D precise-prefix config + InferencePool
@@ -42,7 +42,7 @@ Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`
 └── docs/                        # Deployment, llm-d, Envoy Gateway guides & glossary
 ```
 
-**Quick start:** follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [Glossary](docs/glossary.md).
+**Quick start:** follow [docs/deployment-guide.md](docs/deployment-guide.md). Background: [llm-d architecture](docs/llmd-architecture-guide.md), [Envoy Gateway](docs/envoy-gateway-guide.md), [NIXL over AWS EFA (LIBFABRIC)](docs/nixl-libfabric-efa-guide.md), [Glossary](docs/glossary.md).
 
 > **Reference stack (verified 2026-12):** llm-d Router `v1.1.0`, vLLM `v0.35.0`, Envoy Gateway `v1.10.1` + Envoy AI Gateway `v1.3.0`, GAIE `InferencePool` `v1.6.2`.
 >
@@ -58,7 +58,7 @@ This repository supports two reference deployment topologies:
 * **Orchestration:** Amazon EKS + AWS Gateway API + `llm-d`
 * **Prefill Pool:** `p5.48xlarge` / `g6e` (GPU) or `dl2q` (Gaudi)
 * **Decode Pool:** `r8i` / `r8id` (Intel® Xeon® 6 with AMX); EFA requires `48xlarge` or larger
-* **Interconnect:** AWS EFA (`libfabric` / SRD) with `NixlConnector`
+* **Interconnect:** AWS EFA (`libfabric` / SRD) with `NixlConnector` using the NIXL **LIBFABRIC** backend — see [docs/nixl-libfabric-efa-guide.md](docs/nixl-libfabric-efa-guide.md)
 
 ### 2. On-Premises / Sovereign AI Reference (OCP Standard)
 * **Orchestration:** Bare-Metal Kubernetes / Red Hat OpenShift + `llm-d`

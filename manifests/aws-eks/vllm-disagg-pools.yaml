@@ -6,6 +6,8 @@
 #     ConfigMaps `vllm-prefill-config` / `vllm-decode-config`
 #   - NVIDIA device plugin (nvidia.com/gpu) and AWS EFA device plugin (vpc.amazonaws.com/efa)
 #   - Decode image built from docker/Dockerfile.cpu-nixl and pushed to your registry
+#   - NIXL transport: LIBFABRIC over EFA (overrides the UCX default of configs/) — docs/nixl-libfabric-efa-guide.md
+#   - EFA security group: self-referencing all-traffic inbound + outbound rules on the node security group
 #
 # Port layout (InferencePool targetPort = 8000 on every Pod):
 #   Prefill Pod : vLLM :8000
@@ -33,7 +35,16 @@ spec:
       containers:
         - name: vllm-prefill
           image: vllm/vllm-openai:v0.35.0 # Must equal the decode image's vLLM version (NIXL handshake)
-          args: ["--config", "/etc/vllm/vllm-prefill.yaml", "--port", "8000"]
+          # NIXL over AWS EFA uses the LIBFABRIC backend (docs/nixl-libfabric-efa-guide.md).
+          # This full JSON replaces kv-transfer-config from the shared config file (CLI wins;
+          # vLLM logs a "duplicate keys" warning, which is expected). Prefill and Decode MUST match.
+          args:
+            - "--config"
+            - "/etc/vllm/vllm-prefill.yaml"
+            - "--port"
+            - "8000"
+            - "--kv-transfer-config"
+            - '{"kv_connector":"NixlConnector","kv_role":"kv_both","kv_buffer_device":"cuda","kv_connector_extra_config":{"backends":["LIBFABRIC"],"enforce_handshake_compat":false}}'
           ports:
             - name: http
               containerPort: 8000
@@ -54,6 +65,10 @@ spec:
                   name: hf-token
                   key: token
                   optional: true
+            - name: FI_PROVIDER
+              value: "efa"
+            - name: FI_EFA_USE_DEVICE_RDMA
+              value: "1" # GPUDirect RDMA: the NIXL LIBFABRIC plugin requires GDR for GPU (VRAM) buffers
           resources:
             limits:
               nvidia.com/gpu: 1
@@ -126,7 +141,14 @@ spec:
               memory: "1Gi"
         - name: vllm-decode
           image: <your-registry>/vllm-openai-cpu-nixl:v0.35.0 # Built from docker/Dockerfile.cpu-nixl
-          args: ["--config", "/etc/vllm/vllm-decode.yaml", "--port", "8200"]
+          # LIBFABRIC backend on EFA — must match the Prefill Pods (see the note there)
+          args:
+            - "--config"
+            - "/etc/vllm/vllm-decode.yaml"
+            - "--port"
+            - "8200"
+            - "--kv-transfer-config"
+            - '{"kv_connector":"NixlConnector","kv_role":"kv_both","kv_buffer_device":"cpu","kv_connector_extra_config":{"backends":["LIBFABRIC"],"enforce_handshake_compat":false}}'
           ports:
             - name: vllm
               containerPort: 8200
@@ -151,6 +173,8 @@ spec:
               value: "1024" # GiB of DDR5 for the KV cache (BF16 weights ~61 GiB on top)
             - name: VLLM_CPU_OMP_THREADS_BIND
               value: "auto" # NUMA-aware core binding; NIXL reserves one core per NUMA node
+            - name: FI_PROVIDER
+              value: "efa"
           resources:
             requests:
               cpu: "176"

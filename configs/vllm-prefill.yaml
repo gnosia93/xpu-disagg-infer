@@ -22,7 +22,7 @@ kv-transfer-config:
   kv_role: "kv_both"
   kv_buffer_device: "cuda"
   kv_connector_extra_config:
-    backends: ["UCX"]               # Must match the decode side (the CPU NIXL build ships UCX only)
+    backends: ["UCX"]               # On-prem default; AWS overrides with LIBFABRIC (docs/nixl-libfabric-efa-guide.md). Must match decode
     enforce_handshake_compat: false # [Experimental] GPU(FLASH_ATTN) -> CPU(CPU_ATTN) heterogeneous P/D:
                                     # the attention backend is part of the handshake hash and differs
 

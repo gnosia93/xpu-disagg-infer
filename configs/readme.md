@@ -12,6 +12,8 @@ Keep these values consistent:
 * `block-size` in both files (CPU attention requires a multiple of 32; 128 is the CPU default)
 * The vLLM version of the Prefill and Decode images (the NIXL handshake checks it)
 
+NIXL transport: `backends: ["UCX"]` here is the on-prem default. The AWS manifest overrides `--kv-transfer-config` with `backends: ["LIBFABRIC"]` for EFA — see [docs/nixl-libfabric-efa-guide.md](../docs/nixl-libfabric-efa-guide.md).
+
 The EPP's `blockSizeTokens` does **not** need to match the engine: llm-d recomputes block keys from tokens.
 
 ```shell

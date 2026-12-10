@@ -14,7 +14,7 @@ Step-by-step installation instructions for setting up the **Envoy Gateway** data
   * **AWS EKS:** NVIDIA device plugin (`nvidia.com/gpu`), AWS EFA device plugin (`vpc.amazonaws.com/efa`)
   * **On-Prem / OCP:** NVIDIA GPU Operator, RDMA shared device plugin (`rdma/roce_gids`), Node Feature Discovery (AMX label)
 * Xeon Decode nodes: kubelet **static CPU Manager policy** (for `VLLM_CPU_OMP_THREADS_BIND` core pinning)
-* AWS: Xeon decode nodes must be an **EFA-capable size** — `r8i`/`r8id` `48xlarge`, `96xlarge` or metal (`24xlarge` has no EFA)
+* AWS: Xeon decode nodes must be an **EFA-capable size** — `r8i`/`r8id` `48xlarge`, `96xlarge` or metal (`24xlarge` has no EFA). EFA node groups, security group, device plugin and the NIXL LIBFABRIC backend: see [nixl-libfabric-efa-guide.md](nixl-libfabric-efa-guide.md)
 
 > **Status: experimental.** GPU-prefill → CPU-decode over NIXL is an *experimental* vLLM path (heterogeneous `FLASH_ATTN` → `CPU_ATTN` KV layout, `enforce_handshake_compat: false`). Validate end-to-end on your hardware before benchmarking.
 
@@ -22,7 +22,7 @@ Step-by-step installation instructions for setting up the **Envoy Gateway** data
 
 ## Step 0: Decode Image, Namespace, Secret & vLLM ConfigMaps
 
-The stock `vllm/vllm-openai-cpu` image does **not** include NIXL, which the Xeon decode workers need for KV transfer. Build it once and set the image in `manifests/*/vllm-disagg-pools.yaml` (`<your-registry>/vllm-openai-cpu-nixl:v0.35.0`):
+The stock `vllm/vllm-openai-cpu` image does **not** include NIXL, which the Xeon decode workers need for KV transfer. `docker/Dockerfile.cpu-nixl` adds NIXL with both the UCX (on-prem) and LIBFABRIC (AWS EFA) plugins. Build it once and set the image in `manifests/*/vllm-disagg-pools.yaml` (`<your-registry>/vllm-openai-cpu-nixl:v0.35.0`):
 
 ```bash
 docker build --platform linux/amd64 -f docker/Dockerfile.cpu-nixl \
@@ -136,7 +136,7 @@ docker run --rm -v /tmp/pd-precise.yaml:/cfg.yaml ghcr.io/llm-d/llm-d-router-end
 
 Apply the environment-specific `vLLM` worker manifests (GPU Prefill + Intel® Xeon® Decode with the `llm-d` disagg sidecar) and the environment-specific `EnvoyProxy` (`llm-gateway-proxy`):
 
-* **For AWS EKS (EFA + High-Memory Xeon 6 `r8i.48xlarge`):**
+* **For AWS EKS (EFA + High-Memory Xeon 6 `r8i.48xlarge`, NIXL LIBFABRIC backend — complete [nixl-libfabric-efa-guide.md](nixl-libfabric-efa-guide.md) §3 first):**
   ```bash
   kubectl apply -f manifests/aws-eks/vllm-disagg-pools.yaml
   ```

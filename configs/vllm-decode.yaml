@@ -21,7 +21,7 @@ kv-transfer-config:
   kv_role: "kv_both"
   kv_buffer_device: "cpu"      # Only option on the CPU platform (KV registered directly from DRAM)
   kv_connector_extra_config:
-    backends: ["UCX"]
+    backends: ["UCX"]          # On-prem default; AWS manifest overrides with LIBFABRIC (EFA)
     enforce_handshake_compat: false # [Experimental] heterogeneous GPU prefill -> CPU decode
 
 # KVEvents (see vllm-prefill.yaml). Blocks in the CPU KV cache are reported with medium "GPU"

@@ -23,6 +23,13 @@ spec:
         - name: vllm-prefill
           image: vllm/vllm-openai:latest
           args: ["--config", "/etc/vllm/vllm-prefill.yaml"]
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: zmq-kv-pub
+              containerPort: 5557 # Publishes KVEvents to llm-d EPP
+            - name: zmq-kv-replay
+              containerPort: 5558
           env:
             - name: FI_PROVIDER
               value: "efa" # Force AWS Elastic Fabric Adapter (SRD protocol)
@@ -34,14 +41,20 @@ spec:
               https://amazonaws.com: 1 # AWS EFA Device Plugin resource
           securityContext:
             capabilities:
-              add: ["IPC_LOCK"]
+              add: ["IPC_LOCK"] # Required for RDMA memory pinning
           volumeMounts:
             - name: vllm-config
               mountPath: /etc/vllm
+            - name: dshm
+              mountPath: /dev/shm # Required for multi-GPU NCCL tensor parallelism
       volumes:
         - name: vllm-config
           configMap:
             name: vllm-prefill-config
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -67,6 +80,13 @@ spec:
         - name: vllm-decode
           image: vllm/vllm-openai-cpu:latest
           args: ["--config", "/etc/vllm/vllm-decode.yaml"]
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: zmq-kv-pub
+              containerPort: 5557 # Publishes cached DDR5/NVMe KV blocks to llm-d EPP
+            - name: zmq-kv-replay
+              containerPort: 5558
           env:
             - name: VLLM_CPU_KVCACHE_SPACE
               value: "512" # 512 GiB allocated in High-Memory DDR5 RAM
@@ -85,7 +105,7 @@ spec:
               add: ["IPC_LOCK"]
           volumeMounts:
             - name: vllm-config
-              mountPath: /etc/vllm
+              mountPath: /etc/vllm # Contains both vllm-decode.yaml & lmcache-tiering.yaml
             - name: local-nvme-tier
               mountPath: /mnt/nvme-kv # Replaces CXL Tier-2 on AWS via LMCache
       volumes:

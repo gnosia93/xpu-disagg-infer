@@ -1,4 +1,4 @@
-# Deployment Guide: Envoy Gateway & `llm-d` Scheduler (`docs/deployment-guide.md`)
+# Deployment Guide: Envoy Gateway & `llm-d` Scheduler
 
 Step-by-step Helm installation instructions for setting up the **Envoy Gateway** data/control plane and the **`llm-d` Endpoint Picker (EPP)** routing layer on Kubernetes (Amazon EKS or Bare-Metal OpenShift/K8s).
 

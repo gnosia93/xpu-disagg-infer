@@ -1,0 +1,25 @@
+# configs/vllm-prefill.yaml
+# Compute-bound Prefill Worker (NVIDIA GPU / Intel Gaudi 3)
+model: "meta-llama/Llama-3.3-70B-Instruct"
+dtype: "bfloat16"
+tensor-parallel-size: 4
+gpu-memory-utilization: 0.90
+max-model-len: 65536
+enable-chunked-prefill: true
+
+# 1. Disaggregated Prefill Producer (RDMA via NIXL)
+kv-transfer-config:
+  kv_connector: "NixlConnector"
+  kv_role: "kv_producer"
+  kv_buffer_device: "cuda"
+  kv_parallel_size: 4
+  kv_connector_extra_config:
+    backends: ["UCX"] # RoCEv2 on-prem or AWS EFA (libfabric) on EKS
+
+# 2. ZMQ Publisher for llm-d KV-Cache Aware Routing
+kv-events-config:
+  enable_kv_cache_events: true
+  publisher: "zmq"
+  endpoint: "tcp://*:5557"        # Publishes BlockStored / BlockRemoved events to llm-d EPP
+  replay_endpoint: "tcp://*:5558" # Replay socket for EPP recovery on failover
+  buffer_steps: 10000

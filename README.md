@@ -13,33 +13,7 @@ Modern LLM inference suffers from a fundamental hardware mismatch:
 ### Solution: `llm-d` + `vLLM` + Intel® Xeon® (AMX) & CXL Tiering
 Using Kubernetes-native **`llm-d`** for KV-cache-aware routing and **`vLLM`** (`NixlConnector` / `LMCache`) for high-speed KV transfer, this architecture routes requests across heterogeneous compute pools:
 
-```text
-                        [ Client / Agentic AI Workloads (MCP, RAG) ]
-                                             │
-                                             ▼
-                   ┌───────────────────────────────────────────────────┐
-                   │   Kubernetes Control Plane (EKS / Bare-Metal)     │
-                   │   Gateway API (Envoy) + llm-d (KV-Aware Router)   │
-                   └─────────────────────────┬─────────────────────────┘
-                            ┌────────────────┴────────────────┐
-              (Compute-Bound Prefill)               (Memory-Bound Decode)
-                            ▼                                 ▼
-         ┌──────────────────────────────────┐  ┌──────────────────────────────────┐
-         │       PREFILL NODE POOL          │  │    DECODE & KV OFFLOAD POOL      │
-         │  • NVIDIA GPU / Intel® Gaudi® 3  │  │  • Intel® Xeon® 6 / 4th Gen+     │
-         │  • vLLM Prefill Worker           │  │  • Intel® AMX + High-BW DDR5     │
-         │  • FP8 / BF16 GEMM Acceleration  │  │  • vLLM Decode Worker + LMCache  │
-         └──────────────────┬───────────────┘  └──────────────────┬───────────────┘
-                            │       KV Cache Transfer (RDMA)      │
-                            └───────► (EFA / RoCEv2 / NIXL) ──────┘
-                                                                  │
-                                                                  ▼
-                                               ┌──────────────────────────────────┐
-                                               │   EXTENDED MEMORY TIER (CXL)     │
-                                               │  • CXL 2.0/3.0 Memory Pooling    │
-                                               │  • Multi-TB Shared KV Cache      │
-                                               └──────────────────────────────────┘
-```
+![](https://github.com/gnosia93/xpu-disagg-infer/blob/main/images/xpu-disagg-infer-arch.jpg)
 
 ---
 

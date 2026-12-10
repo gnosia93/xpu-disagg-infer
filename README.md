@@ -95,7 +95,4 @@ Use `/benchmarks/run_eval.py` to reproduce workload profiles across homogeneous 
      -f ./configs/vllm-decode.yaml
    ```
 
----
 
-## 📄 License
-Apache License 2.0
